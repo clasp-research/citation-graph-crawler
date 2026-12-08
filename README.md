@@ -38,6 +38,24 @@ Seeds can be DOIs, arXiv ids, Semantic Scholar ids/URLs, doi.org/arxiv.org URLs,
 
 API responses are cached in the database, so re-running is cheap.
 
+## LLM triage (optional)
+
+An LLM can pre-judge pending papers so you only review the ones it's unsure about. It works with any model [LiteLLM](https://docs.litellm.ai/docs/providers) supports, including local ones.
+
+```sh
+citecrawl topic "Zero-knowledge proofs that an image was edited only with permitted transformations..."
+export ANTHROPIC_API_KEY=...         # or OPENAI_API_KEY, etc.; nothing needed for ollama
+citecrawl triage                     # default model: anthropic/claude-opus-5-5
+citecrawl triage --model ollama/llama3.1 --limit 20   # try a local model on 20 papers
+citecrawl review                     # papers the LLM was unsure about (plus anything still pending)
+```
+
+- Before running, `triage` prints the number of papers, a token estimate and an estimated cost (from LiteLLM's price table), then asks for confirmation (`-y` skips it). For about 440 papers, the estimate is roughly $3.50 with Claude Opus 5.5, $1.75 with Sonnet 5.5, $0.10 with Haiku 5.5, and $0 with a local Ollama model.
+- `--mode hybrid` (default): the LLM's relevant/irrelevant verdicts are applied, and the papers it's unsure about go to your review queue. `--mode auto`: unsure counts as irrelevant.
+- The prompt tells the model to answer "unsure" whenever it's in doubt. It sees your topic, the seed titles, and the paper's title, authors, venue, abstract and links to relevant papers.
+- In review, each card shows the LLM's verdict and its reason. Your verdict always overrides the LLM's. `relabel` works on LLM verdicts too.
+- The model you used is remembered for the next run, and a paper isn't sent to the same model twice. Verdicts are saved as they arrive, so Ctrl-C is safe.
+
 ## Export and SQL
 
 ```sh

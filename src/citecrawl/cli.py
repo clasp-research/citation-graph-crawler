@@ -148,9 +148,9 @@ def _print_status(conn, path: Path | None = None):
     meaning = {
         "seed": "your starter papers",
         "pending": "waiting for your review",
-        "relevant": "you marked relevant",
-        "irrelevant": "you marked not relevant",
-        "unsure": "flagged by an automatic judge",
+        "relevant": "marked relevant (by you or the LLM)",
+        "irrelevant": "marked not relevant (by you or the LLM)",
+        "unsure": "LLM unsure; waiting for your review",
         "deferred": "cut by --max-citations (not queued)",
         "duplicate": "same DOI/arXiv id as a decided paper (hidden)",
     }
@@ -168,8 +168,14 @@ def _print_status(conn, path: Path | None = None):
     steps = []
     if c["seed"] == 0:
         steps.append("Add starter papers: [b]citecrawl seed <DOI | arXiv id | title> ...[/b]")
-    if c["pending"]:
-        steps.append(f"Review {c['pending']} pending papers: [b]citecrawl review[/b]")
+    if c["pending"] and db.get_setting(conn, "topic"):
+        steps.append(f"Let an LLM pre-judge {c['pending']} pending papers: [b]citecrawl triage[/b] "
+                     "(optional)")
+    if c["pending"] or c["unsure"]:
+        parts = [f"{c['pending']} pending"] if c["pending"] else []
+        if c["unsure"]:
+            parts.append(f"{c['unsure']} the LLM was unsure about")
+        steps.append(f"Review {' + '.join(parts)}: [b]citecrawl review[/b]")
     if unexpanded:
         steps.append(f"Fetch citations for {unexpanded} seed/relevant papers not yet expanded: "
                      "[b]citecrawl crawl[/b]")
@@ -188,6 +194,96 @@ def _print_status(conn, path: Path | None = None):
 def status(db_path: DbOpt = DEFAULT_DB):
     """Show counts and what to do next."""
     _print_status(open_db(db_path), db_path)
+
+
+@app.command()
+def topic(text: Annotated[Optional[str], typer.Argument(help="Description of your research topic.")] = None,
+          file: Annotated[Optional[Path], typer.Option("--file", "-f", help="Read the description from a file.")] = None,
+          db_path: DbOpt = DEFAULT_DB):
+    """Set (or show) the research-topic description the LLM judges relevance against."""
+    conn = open_db(db_path)
+    if file:
+        text = file.read_text()
+    if not text:
+        current = db.get_setting(conn, "topic")
+        if current:
+            console.print(current)
+        else:
+            console.print("No topic set. Example: [b]citecrawl topic \"Zero-knowledge proofs that an image "
+                          "was edited only by permitted transformations (crop, resize, ...).\"[/b]")
+        return
+    db.set_setting(conn, "topic", text.strip())
+    console.print("Topic saved. Next: [b]citecrawl triage[/b]")
+
+
+@app.command()
+def triage(model: Annotated[Optional[str], typer.Option(help="Any LiteLLM model string, e.g. anthropic/claude-opus-5-5, openai/gpt-5, ollama/llama3.1. Remembered for next time.")] = None,
+           mode: Annotated[str, typer.Option(help="hybrid: you review the papers the LLM is unsure about. auto: unsure counts as irrelevant.")] = "hybrid",
+           limit: Annotated[Optional[int], typer.Option(help="Judge at most N papers (in review-queue order).")] = None,
+           concurrency: Annotated[int, typer.Option(help="Parallel LLM requests.")] = 4,
+           yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip the cost confirmation.")] = False,
+           db_path: DbOpt = DEFAULT_DB):
+    """Have an LLM judge pending papers as relevant / irrelevant / unsure."""
+    from . import triage as tr
+
+    if mode not in tr.MODES:
+        console.print(f"[red]--mode must be one of: {', '.join(tr.MODES)}[/red]")
+        raise typer.Exit(1)
+    conn = open_db(db_path)
+    topic_text = db.get_setting(conn, "topic")
+    if not topic_text:
+        console.print("[red]Set a topic description first:[/red] [b]citecrawl topic \"...\"[/b] "
+                      "(a few sentences on what counts as relevant works best).")
+        raise typer.Exit(1)
+    model = model or db.get_setting(conn, "llm_model") or tr.DEFAULT_MODEL
+    rows = tr.candidates(conn, model, limit)
+    if not rows:
+        console.print(f"No pending papers left for {model} to judge.")
+        _print_status(conn, db_path)
+        return
+    system = tr.build_system_prompt(conn, topic_text)
+    est = tr.estimate(conn, rows, model, system)
+    cost = f"~${est.cost:.2f}" if est.cost is not None else "unknown (model not in LiteLLM's price table)"
+    if est.cost == 0:
+        cost = "$0 (local/free model)"
+    console.print(f"Model [b]{model}[/b], mode [b]{mode}[/b]: {est.papers} papers, "
+                  f"~{est.input_tokens:,} input + ~{est.output_tokens:,} output tokens → estimated cost [b]{cost}[/b]")
+    console.print("[dim]Output is estimated at ~%d tokens/paper; models that reason before answering "
+                  "may use more.[/dim]" % tr.EST_OUTPUT_TOKENS)
+    if not yes and not typer.confirm("Proceed?", default=True):
+        raise typer.Exit(0)
+    db.set_setting(conn, "llm_model", model)
+
+    colors = {"relevant": "green", "irrelevant": "red", "unsure": "yellow"}
+
+    def show(v, i, n):
+        title = (db.get_paper(conn, v.paper_id)["title"] or v.paper_id)[:70]
+        console.print(f"[{i}/{n}] [{colors[v.label]}]{v.label:<10}[/{colors[v.label]}] {title}  "
+                      f"[dim]{v.reason[:100]}[/dim]")
+
+    def err(pid, e):
+        console.print(f"[red]✗[/red] {pid}: {str(e)[:150]}")
+
+    started = time.monotonic()
+    try:
+        result = tr.run(conn, rows, model, system, mode, concurrency, on_verdict=show, on_error=err)
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Stopped. Verdicts so far are saved; rerun to continue.[/yellow]")
+        raise typer.Exit(130)
+    except Exception as e:
+        console.print(f"[red]LLM error ({type(e).__name__}):[/red] {str(e)[:500]}")
+        raise typer.Exit(2)
+    counts = {k: sum(v.label == k for v in result.verdicts) for k in colors}
+    console.print(f"\n[b]{counts['relevant']}[/b] relevant, [b]{counts['irrelevant']}[/b] irrelevant, "
+                  f"[b]{counts['unsure']}[/b] unsure"
+                  + (f", [red]{len(result.failures)} failed[/red] (still pending; rerun to retry)" if result.failures else "")
+                  + (f" · actual cost ${result.cost:.2f}" if result.cost else ""))
+    dedup.sweep(conn)
+    if time.monotonic() - started > 10:
+        from .notify import notify as send_notification
+        send_notification("citecrawl: triage finished",
+                          f"{counts['relevant']} relevant, {counts['unsure']} unsure")
+    _print_status(conn, db_path)
 
 
 @app.command()

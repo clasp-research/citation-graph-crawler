@@ -51,6 +51,11 @@ def render_card(conn: sqlite3.Connection, row) -> str:
         lines.append(escape(row["abstract"]))
     else:
         lines.append(f"[yellow]No abstract available.[/yellow] Press [b]o[/b] to open: {escape(paper_link(row))}")
+    llm = db.latest_llm_judgment(conn, row["id"])
+    if llm:
+        color = {"relevant": "green", "irrelevant": "red", "unsure": "yellow"}[llm["label"]]
+        lines += ["", f"[b]{escape(llm['judge'])}[/b] says [{color}][b]{llm['label'].upper()}[/b][/{color}]: "
+                      f"{escape(llm['reason'] or '')}"]
     via = db.found_via(conn, row["id"])
     if via:
         lines += ["", "[b]Found via[/b]"]
@@ -80,7 +85,7 @@ class ReviewApp(App):
         Binding("q", "quit", "Quit"),
     ]
 
-    def __init__(self, conn: sqlite3.Connection, status: str = "pending"):
+    def __init__(self, conn: sqlite3.Connection, status=db.REVIEW_STATUSES):
         super().__init__()
         self.conn = conn
         self.queue_status = status
@@ -105,7 +110,7 @@ class ReviewApp(App):
     def update_counts(self) -> None:
         c = db.status_counts(self.conn)
         self.sub_title = (
-            f"{c['pending']} pending · {c['relevant'] + c['seed']} relevant · "
+            f"{c['pending'] + c['unsure']} to review · {c['relevant'] + c['seed']} relevant · "
             f"{c['irrelevant']} irrelevant · {len(self.history)} this session"
             + (f" · {len(self.skipped)} skipped" if self.skipped else "")
         )
@@ -115,7 +120,7 @@ class ReviewApp(App):
         card = self.query_one("#card", Static)
         if row is None:
             card.update(
-                f"[b]No {self.queue_status} papers left to review.[/b]\n\n"
+                "[b]No papers left to review.[/b]\n\n"
                 "Run [b]citecrawl crawl[/b] to expand the papers you marked relevant, "
                 "then review again. Press [b]q[/b] to quit"
                 + (", or [b]z[/b] to undo." if self.history else ".")
@@ -172,7 +177,7 @@ class ReviewApp(App):
             self.action_undo()
 
 
-def run_review(conn: sqlite3.Connection, status: str = "pending") -> int:
+def run_review(conn: sqlite3.Connection, status=db.REVIEW_STATUSES) -> int:
     app = ReviewApp(conn, status)
     app.run()
     return len(app.history)

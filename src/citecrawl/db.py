@@ -54,6 +54,11 @@ CREATE TABLE IF NOT EXISTS paper_state (
 );
 CREATE INDEX IF NOT EXISTS paper_state_status ON paper_state(status);
 
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
+
 CREATE TABLE IF NOT EXISTS api_cache (
     url TEXT PRIMARY KEY,
     body TEXT NOT NULL,
@@ -288,6 +293,24 @@ def find_papers(conn, identifier: str, limit: int = 20) -> list[sqlite3.Row]:
     ).fetchall()
 
 
+def get_setting(conn, key: str, default: str | None = None) -> str | None:
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else default
+
+
+def set_setting(conn, key: str, value: str | None) -> None:
+    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, value))
+    conn.commit()
+
+
+def latest_llm_judgment(conn, paper_id: str) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM judgments WHERE paper_id = ? AND judge LIKE 'llm:%' "
+        "ORDER BY rowid DESC LIMIT 1",
+        (paper_id,),
+    ).fetchone()
+
+
 # ---------------------------------------------------------------- review queue
 
 RELEVANT_LINKS_SQL = """
@@ -303,19 +326,26 @@ def relevant_links(conn, paper_id: str) -> int:
     return conn.execute(sql, (paper_id,) * 3).fetchone()["n"]
 
 
-def review_queue(conn, status: str = "pending", exclude: Iterable[str] = (), limit: int = 1) -> list[sqlite3.Row]:
-    """Papers awaiting review, most-connected-to-relevant first, then most cited."""
+REVIEW_STATUSES = ("pending", "unsure")
+
+
+def review_queue(conn, status: str | tuple[str, ...] = REVIEW_STATUSES, exclude: Iterable[str] = (),
+                 limit: int = 1) -> list[sqlite3.Row]:
+    """Papers awaiting human review (pending, plus those an LLM was unsure about),
+    most-connected-to-relevant first, then most cited."""
+    statuses = (status,) if isinstance(status, str) else tuple(status)
     exclude = list(exclude)
     placeholders = ",".join("?" * len(exclude))
     sql = f"""
         SELECT p.*, s.status, s.depth, s.discovered_from, s.possible_duplicate_of,
                {RELEVANT_LINKS_SQL.format(col='p.id')} AS rel_links
         FROM papers p JOIN paper_state s ON s.paper_id = p.id
-        WHERE s.status = ? {f'AND p.id NOT IN ({placeholders})' if exclude else ''}
+        WHERE s.status IN ({','.join('?' * len(statuses))})
+              {f'AND p.id NOT IN ({placeholders})' if exclude else ''}
         ORDER BY rel_links DESC, COALESCE(p.citation_count, 0) DESC, p.id
         LIMIT ?
     """
-    return conn.execute(sql, (status, *exclude, limit)).fetchall()
+    return conn.execute(sql, (*statuses, *exclude, limit)).fetchall()
 
 
 def found_via(conn, paper_id: str) -> list[tuple[str, str]]:

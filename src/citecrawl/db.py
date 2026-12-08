@@ -1,0 +1,292 @@
+"""SQLite storage: schema and query helpers.
+
+All state lives in one SQLite file per project. WAL mode lets the crawler and
+review UI have the database open at the same time.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterable
+
+from .models import Paper
+
+# 'unsure' is reserved for automated judges (routed to a human); the review UI
+# itself only records relevant / irrelevant.
+STATUSES = ("seed", "pending", "relevant", "irrelevant", "unsure", "deferred", "duplicate")
+LABELS = ("relevant", "irrelevant", "unsure")
+
+SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS papers (
+    id TEXT PRIMARY KEY,
+    doi TEXT, arxiv_id TEXT, dblp_key TEXT,
+    title TEXT, abstract TEXT, year INTEGER, venue TEXT,
+    authors_json TEXT, url TEXT, citation_count INTEGER,
+    fetched_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS edges (
+    citing_id TEXT NOT NULL,
+    cited_id TEXT NOT NULL,
+    PRIMARY KEY (citing_id, cited_id)
+);
+CREATE INDEX IF NOT EXISTS edges_cited ON edges(cited_id);
+
+CREATE TABLE IF NOT EXISTS judgments (
+    paper_id TEXT NOT NULL,
+    judge TEXT NOT NULL,
+    label TEXT NOT NULL CHECK (label IN {LABELS!r}),
+    reason TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS judgments_paper ON judgments(paper_id);
+
+CREATE TABLE IF NOT EXISTS paper_state (
+    paper_id TEXT PRIMARY KEY REFERENCES papers(id),
+    status TEXT NOT NULL CHECK (status IN {STATUSES!r}),
+    depth INTEGER NOT NULL,
+    discovered_from TEXT,
+    expanded_at TEXT,
+    duplicate_of TEXT,             -- set when status = 'duplicate' (same DOI/arXiv id)
+    possible_duplicate_of TEXT     -- heuristic match; still reviewed, with a warning
+);
+CREATE INDEX IF NOT EXISTS paper_state_status ON paper_state(status);
+
+CREATE TABLE IF NOT EXISTS api_cache (
+    url TEXT PRIMARY KEY,
+    body TEXT NOT NULL,
+    fetched_at TEXT NOT NULL
+);
+"""
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def connect(path: str | Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(path), timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    _migrate(conn)
+    conn.executescript(SCHEMA)
+    return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    cols = [r["name"] for r in conn.execute("PRAGMA table_info(paper_state)")]
+    if cols and "duplicate_of" not in cols:
+        # v0 -> v1: add 'duplicate' status + duplicate_of (CHECK can't be altered in place).
+        conn.executescript("""
+            ALTER TABLE paper_state RENAME TO paper_state_old;
+            DROP INDEX IF EXISTS paper_state_status;
+        """)
+        conn.executescript(SCHEMA)
+        conn.execute("""
+            INSERT INTO paper_state (paper_id, status, depth, discovered_from, expanded_at)
+            SELECT paper_id, status, depth, discovered_from, expanded_at FROM paper_state_old
+        """)
+        conn.execute("DROP TABLE paper_state_old")
+        conn.commit()
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(paper_state)")]
+    if cols and "possible_duplicate_of" not in cols:
+        conn.execute("ALTER TABLE paper_state ADD COLUMN possible_duplicate_of TEXT")
+        conn.commit()
+
+
+# ---------------------------------------------------------------- papers / edges
+
+def upsert_paper(conn: sqlite3.Connection, p: Paper) -> None:
+    """Insert or refresh a paper's metadata, never replacing known values with NULL."""
+    conn.execute(
+        """
+        INSERT INTO papers (id, doi, arxiv_id, dblp_key, title, abstract, year, venue,
+                            authors_json, url, citation_count, fetched_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET
+            doi = COALESCE(excluded.doi, doi),
+            arxiv_id = COALESCE(excluded.arxiv_id, arxiv_id),
+            dblp_key = COALESCE(excluded.dblp_key, dblp_key),
+            title = COALESCE(excluded.title, title),
+            abstract = COALESCE(excluded.abstract, abstract),
+            year = COALESCE(excluded.year, year),
+            venue = COALESCE(excluded.venue, venue),
+            authors_json = COALESCE(excluded.authors_json, authors_json),
+            url = COALESCE(excluded.url, url),
+            citation_count = COALESCE(excluded.citation_count, citation_count),
+            fetched_at = excluded.fetched_at
+        """,
+        (p.id, p.doi, p.arxiv_id, p.dblp_key, p.title, p.abstract, p.year, p.venue,
+         json.dumps(p.authors) if p.authors else None, p.url, p.citation_count, now()),
+    )
+
+
+def get_paper(conn: sqlite3.Connection, paper_id: str) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT p.*, s.status, s.depth, s.discovered_from, s.expanded_at, s.possible_duplicate_of "
+        "FROM papers p LEFT JOIN paper_state s ON s.paper_id = p.id WHERE p.id = ?",
+        (paper_id,),
+    ).fetchone()
+
+
+def add_edge(conn: sqlite3.Connection, citing_id: str, cited_id: str) -> None:
+    conn.execute(
+        "INSERT OR IGNORE INTO edges (citing_id, cited_id) VALUES (?, ?)", (citing_id, cited_id)
+    )
+
+
+# ---------------------------------------------------------------- state
+
+def get_state(conn: sqlite3.Connection, paper_id: str) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM paper_state WHERE paper_id = ?", (paper_id,)).fetchone()
+
+
+def insert_state(conn, paper_id: str, status: str, depth: int, discovered_from: str | None) -> None:
+    conn.execute(
+        "INSERT INTO paper_state (paper_id, status, depth, discovered_from) VALUES (?,?,?,?)",
+        (paper_id, status, depth, discovered_from),
+    )
+
+
+def set_status(conn, paper_id: str, status: str) -> None:
+    conn.execute("UPDATE paper_state SET status = ? WHERE paper_id = ?", (status, paper_id))
+
+
+def lower_depth(conn, paper_id: str, depth: int) -> None:
+    conn.execute(
+        "UPDATE paper_state SET depth = MIN(depth, ?) WHERE paper_id = ?", (depth, paper_id)
+    )
+
+
+def mark_expanded(conn, paper_id: str) -> None:
+    conn.execute("UPDATE paper_state SET expanded_at = ? WHERE paper_id = ?", (now(), paper_id))
+
+
+def to_expand(conn, max_depth: int | None = None) -> list[sqlite3.Row]:
+    """Seed/relevant papers not yet expanded, plus duplicates of them (a preprint's
+    citers are real citers of the work)."""
+    sql = """
+        SELECT s.* FROM paper_state s
+        LEFT JOIN paper_state c ON c.paper_id = s.duplicate_of
+        WHERE s.expanded_at IS NULL
+          AND (s.status IN ('seed','relevant')
+               OR (s.status = 'duplicate' AND c.status IN ('seed','relevant')))
+    """
+    params: tuple = ()
+    if max_depth is not None:
+        sql += " AND s.depth < ?"
+        params = (max_depth,)
+    return conn.execute(sql + " ORDER BY s.depth, s.paper_id", params).fetchall()
+
+
+def status_counts(conn) -> dict[str, int]:
+    counts = {s: 0 for s in STATUSES}
+    for row in conn.execute("SELECT status, COUNT(*) n FROM paper_state GROUP BY status"):
+        counts[row["status"]] = row["n"]
+    return counts
+
+
+# ---------------------------------------------------------------- judgments
+
+def resolve_status(conn, paper_id: str) -> str:
+    """Current status from judgment history: seeds stay seeds; a human judgment
+    beats any automated one; otherwise the most recent judgment wins."""
+    state = get_state(conn, paper_id)
+    if state is not None and state["status"] == "seed":
+        return "seed"
+    row = conn.execute(
+        "SELECT label FROM judgments WHERE paper_id = ? "
+        "ORDER BY (judge = 'human') DESC, rowid DESC LIMIT 1",
+        (paper_id,),
+    ).fetchone()
+    return row["label"] if row else "pending"
+
+
+def judge(conn, paper_id: str, label: str, judge_name: str = "human", reason: str | None = None) -> str:
+    if label not in LABELS:
+        raise ValueError(f"bad label {label!r}")
+    conn.execute(
+        "INSERT INTO judgments (paper_id, judge, label, reason, created_at) VALUES (?,?,?,?,?)",
+        (paper_id, judge_name, label, reason, now()),
+    )
+    status = resolve_status(conn, paper_id)
+    set_status(conn, paper_id, status)
+    conn.commit()
+    return status
+
+
+def undo_last_judgment(conn, paper_id: str, judge_name: str = "human") -> str:
+    conn.execute(
+        "DELETE FROM judgments WHERE rowid = (SELECT MAX(rowid) FROM judgments "
+        "WHERE paper_id = ? AND judge = ?)",
+        (paper_id, judge_name),
+    )
+    status = resolve_status(conn, paper_id)
+    set_status(conn, paper_id, status)
+    conn.commit()
+    return status
+
+
+# ---------------------------------------------------------------- review queue
+
+RELEVANT_LINKS_SQL = """
+    (SELECT COUNT(*) FROM edges e JOIN paper_state rs
+        ON rs.paper_id = CASE WHEN e.citing_id = {col} THEN e.cited_id ELSE e.citing_id END
+     WHERE (e.citing_id = {col} OR e.cited_id = {col})
+       AND rs.status IN ('seed','relevant'))
+"""
+
+
+def relevant_links(conn, paper_id: str) -> int:
+    sql = "SELECT " + RELEVANT_LINKS_SQL.format(col="?") + " AS n"
+    return conn.execute(sql, (paper_id,) * 3).fetchone()["n"]
+
+
+def review_queue(conn, status: str = "pending", exclude: Iterable[str] = (), limit: int = 1) -> list[sqlite3.Row]:
+    """Papers awaiting review, most-connected-to-relevant first, then most cited."""
+    exclude = list(exclude)
+    placeholders = ",".join("?" * len(exclude))
+    sql = f"""
+        SELECT p.*, s.status, s.depth, s.discovered_from, s.possible_duplicate_of,
+               {RELEVANT_LINKS_SQL.format(col='p.id')} AS rel_links
+        FROM papers p JOIN paper_state s ON s.paper_id = p.id
+        WHERE s.status = ? {f'AND p.id NOT IN ({placeholders})' if exclude else ''}
+        ORDER BY rel_links DESC, COALESCE(p.citation_count, 0) DESC, p.id
+        LIMIT ?
+    """
+    return conn.execute(sql, (status, *exclude, limit)).fetchall()
+
+
+def found_via(conn, paper_id: str) -> list[tuple[str, str]]:
+    """(direction, title) for each seed/relevant paper linked to this one.
+    direction is 'cites' (this paper cites it) or 'cited_by'."""
+    rows = conn.execute(
+        """
+        SELECT 'cites' AS dir, p.title FROM edges e
+          JOIN paper_state s ON s.paper_id = e.cited_id JOIN papers p ON p.id = e.cited_id
+         WHERE e.citing_id = ? AND s.status IN ('seed','relevant')
+        UNION ALL
+        SELECT 'cited_by' AS dir, p.title FROM edges e
+          JOIN paper_state s ON s.paper_id = e.citing_id JOIN papers p ON p.id = e.citing_id
+         WHERE e.cited_id = ? AND s.status IN ('seed','relevant')
+        """,
+        (paper_id, paper_id),
+    ).fetchall()
+    return [(r["dir"], r["title"] or "(untitled)") for r in rows]
+
+
+# ---------------------------------------------------------------- api cache
+
+def cache_get(conn, url: str) -> str | None:
+    row = conn.execute("SELECT body FROM api_cache WHERE url = ?", (url,)).fetchone()
+    return row["body"] if row else None
+
+
+def cache_put(conn, url: str, body: str) -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO api_cache (url, body, fetched_at) VALUES (?,?,?)", (url, body, now())
+    )
+    conn.commit()

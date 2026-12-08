@@ -1,0 +1,136 @@
+"""Detect papers that Semantic Scholar stores as separate records but are the
+same work (typically a preprint and its published version, often retitled).
+
+Compared against already-decided papers (seed, relevant, irrelevant):
+- confirmed (same DOI or arXiv id): status 'duplicate', never shown for review.
+- possible (similar title + shared authors, or identical title): stays in the
+  review queue with `possible_duplicate_of` set so the UI can warn.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import unicodedata
+from collections import Counter, defaultdict
+from typing import Iterable
+
+DECIDED = ("seed", "relevant", "irrelevant")
+OPEN = ("pending", "deferred")
+
+TITLE_JACCARD = 0.5     # min overlap of significant title words
+AUTHOR_OVERLAP = 0.5    # min fraction of the shorter author list shared
+MAX_YEAR_GAP = 2
+
+
+def _norm(s: str) -> str:
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+
+
+def title_tokens(title: str | None) -> frozenset[str]:
+    return frozenset(t for t in _norm(title or "").split() if len(t) >= 3)
+
+
+def surnames(authors_json: str | None) -> frozenset[str]:
+    names = json.loads(authors_json) if authors_json else []
+    return frozenset(_norm(n).split()[-1] for n in names if _norm(n))
+
+
+def match(a: sqlite3.Row, b: sqlite3.Row) -> str | None:
+    """'confirmed' (same DOI/arXiv id), 'possible' (heuristic), or None."""
+    if a["id"] == b["id"]:
+        return None
+    for col in ("doi", "arxiv_id"):
+        if a[col] and b[col] and a[col].lower() == b[col].lower():
+            return "confirmed"
+    if a["year"] and b["year"] and abs(a["year"] - b["year"]) > MAX_YEAR_GAP:
+        return None
+    if _norm(a["title"] or "") and _norm(a["title"] or "") == _norm(b["title"] or ""):
+        return "possible"
+    ta, tb = title_tokens(a["title"]), title_tokens(b["title"])
+    if min(len(ta), len(tb)) < 3 or len(ta & tb) / len(ta | tb) < TITLE_JACCARD:
+        return None
+    sa, sb = surnames(a["authors_json"]), surnames(b["authors_json"])
+    if not sa or not sb:
+        return None
+    return "possible" if len(sa & sb) / min(len(sa), len(sb)) >= AUTHOR_OVERLAP else None
+
+
+def _rows(conn, statuses: Iterable[str]) -> list[sqlite3.Row]:
+    statuses = tuple(statuses)
+    return conn.execute(
+        f"SELECT p.*, s.status, s.depth, s.possible_duplicate_of FROM papers p JOIN paper_state s ON s.paper_id = p.id "
+        f"WHERE s.status IN ({','.join('?' * len(statuses))})",
+        statuses,
+    ).fetchall()
+
+
+def sweep(conn: sqlite3.Connection, decided_ids: Iterable[str] | None = None) -> int:
+    """Mark open papers that duplicate a decided paper. Limit the decided side to
+    `decided_ids` if given (cheap path after a single judgment). Returns count marked."""
+    if decided_ids is None:
+        decided = _rows(conn, DECIDED)
+    else:
+        ids = list(decided_ids)
+        decided = [r for r in _rows(conn, DECIDED) if r["id"] in set(ids)]
+    if not decided:
+        return 0
+
+    # Inverted index on title tokens so we only compare plausible pairs.
+    index: dict[str, list[int]] = defaultdict(list)
+    ext: dict[tuple[str, str], int] = {}
+    for i, d in enumerate(decided):
+        for t in title_tokens(d["title"]):
+            index[t].append(i)
+        for col in ("doi", "arxiv_id"):
+            if d[col]:
+                ext[(col, d[col].lower())] = i
+
+    _demote_unconfirmed(conn)
+    marked = 0
+    for cand in _rows(conn, OPEN):
+        hits: Counter[int] = Counter()
+        for col in ("doi", "arxiv_id"):
+            if cand[col] and (col, cand[col].lower()) in ext:
+                hits[ext[(col, cand[col].lower())]] += 1000
+        for t in title_tokens(cand["title"]):
+            for i in index.get(t, ()):
+                hits[i] += 1
+        possible = None
+        for i, _ in hits.most_common(5):
+            canon = decided[i]
+            kind = match(cand, canon)
+            if kind == "confirmed":
+                conn.execute(
+                    "UPDATE paper_state SET status = 'duplicate', duplicate_of = ?, "
+                    "possible_duplicate_of = NULL, depth = MIN(depth, ?) WHERE paper_id = ?",
+                    (canon["id"], canon["depth"], cand["id"]),
+                )
+                marked += 1
+                possible = None
+                break
+            if kind == "possible" and possible is None:
+                possible = canon["id"]
+        if possible and cand["possible_duplicate_of"] is None:
+            conn.execute("UPDATE paper_state SET possible_duplicate_of = ? WHERE paper_id = ?",
+                         (possible, cand["id"]))
+    conn.commit()
+    return marked
+
+
+def _demote_unconfirmed(conn: sqlite3.Connection) -> None:
+    """Older versions hid heuristic matches; put those back in the review queue
+    with a warning instead."""
+    rows = conn.execute(
+        "SELECT s.paper_id, s.duplicate_of FROM paper_state s WHERE s.status = 'duplicate'"
+    ).fetchall()
+    for r in rows:
+        a = conn.execute("SELECT * FROM papers WHERE id = ?", (r["paper_id"],)).fetchone()
+        b = conn.execute("SELECT * FROM papers WHERE id = ?", (r["duplicate_of"],)).fetchone()
+        if a is None or b is None or match(a, b) != "confirmed":
+            conn.execute(
+                "UPDATE paper_state SET status = 'pending', possible_duplicate_of = duplicate_of, "
+                "duplicate_of = NULL WHERE paper_id = ?",
+                (r["paper_id"],),
+            )

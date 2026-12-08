@@ -190,6 +190,71 @@ def status(db_path: DbOpt = DEFAULT_DB):
     _print_status(open_db(db_path), db_path)
 
 
+@app.command()
+def export(output: Annotated[Optional[Path], typer.Option("--output", "-o", help="File to write (default: stdout).")] = None,
+           status_: Annotated[Optional[list[str]], typer.Option("--status", help="Statuses to include (repeatable). Default: seed + relevant.")] = None,
+           db_path: DbOpt = DEFAULT_DB):
+    """Export papers as CSV (default: your seed and relevant papers)."""
+    from .export import fetch, to_csv
+    statuses = tuple(status_ or ("seed", "relevant"))
+    bad = [x for x in statuses if x not in db.STATUSES]
+    if bad:
+        console.print(f"[red]Unknown status {bad[0]!r}.[/red] Choose from: {', '.join(db.STATUSES)}")
+        raise typer.Exit(1)
+    rows = fetch(open_db(db_path), statuses)
+    text = to_csv(rows)
+    if output:
+        output.write_text(text)
+        console.print(f"Wrote {len(rows)} papers to [b]{output}[/b]")
+    else:
+        typer.echo(text, nl=False)
+
+
+@app.command()
+def sql(query: Annotated[Optional[str], typer.Argument(help="SQL to run (read-only).")] = None,
+        file: Annotated[Optional[Path], typer.Option("--file", "-f", help="Read the query from a file.")] = None,
+        fmt: Annotated[str, typer.Option("--format", help="table, csv, or json.")] = "table",
+        db_path: DbOpt = DEFAULT_DB):
+    """Run a read-only SQL query. Views: v_papers, v_relevant, v_frontier, v_relevant_links."""
+    import csv
+    import json
+    import sqlite3
+    import sys
+
+    if file:
+        query = file.read_text()
+    if not query:
+        console.print("[red]Give a query or --file.[/red] Example: "
+                      "[b]citecrawl sql \"SELECT title, year FROM v_relevant ORDER BY year\"[/b]")
+        raise typer.Exit(1)
+    if fmt not in ("table", "csv", "json"):
+        console.print("[red]--format must be table, csv, or json.[/red]")
+        raise typer.Exit(1)
+    conn = open_db(db_path)
+    conn.execute("PRAGMA query_only = ON")
+    try:
+        cur = conn.execute(query)
+        rows = cur.fetchall()
+    except sqlite3.Error as e:
+        console.print(f"[red]SQL error:[/red] {e}")
+        raise typer.Exit(1)
+    cols = [d[0] for d in cur.description or []]
+    if fmt == "csv":
+        w = csv.writer(sys.stdout)
+        w.writerow(cols)
+        w.writerows([tuple(r) for r in rows])
+    elif fmt == "json":
+        typer.echo(json.dumps([dict(zip(cols, r)) for r in rows], indent=2, ensure_ascii=False))
+    else:
+        t = Table(show_lines=False)
+        for c in cols:
+            t.add_column(c, overflow="fold", max_width=80)
+        for r in rows:
+            t.add_row(*("" if v is None else str(v) for v in r))
+        console.print(t)
+        console.print(f"[dim]{len(rows)} row{'s' if len(rows) != 1 else ''}[/dim]")
+
+
 def main():
     from .sources.semantic_scholar import S2Error
     try:

@@ -62,6 +62,44 @@ CREATE TABLE IF NOT EXISTS api_cache (
 """
 
 
+# Convenience views for `citecrawl sql`. Recreated on every connect so they
+# always match the current code.
+VIEWS = """
+DROP VIEW IF EXISTS v_papers;
+CREATE VIEW v_papers AS
+SELECT p.id, p.title,
+       (SELECT group_concat(value, ', ') FROM json_each(p.authors_json)) AS authors,
+       p.year, p.venue, p.citation_count, p.abstract, p.doi, p.arxiv_id, p.dblp_key, p.url,
+       s.status, s.depth, s.discovered_from, s.expanded_at,
+       s.duplicate_of, s.possible_duplicate_of
+FROM papers p JOIN paper_state s ON s.paper_id = p.id;
+
+DROP VIEW IF EXISTS v_relevant;
+CREATE VIEW v_relevant AS
+SELECT * FROM v_papers WHERE status IN ('seed', 'relevant');
+
+DROP VIEW IF EXISTS v_frontier;
+CREATE VIEW v_frontier AS
+SELECT CASE WHEN status = 'pending' THEN 'review' ELSE 'expand' END AS todo, *
+FROM v_papers
+WHERE status = 'pending' OR (status IN ('seed', 'relevant') AND expanded_at IS NULL);
+
+DROP VIEW IF EXISTS v_relevant_links;
+CREATE VIEW v_relevant_links AS
+SELECT p.id, p.title, p.year, s.status, COALESCE(l.n, 0) AS relevant_links
+FROM papers p
+JOIN paper_state s ON s.paper_id = p.id
+LEFT JOIN (
+    SELECT x.id, COUNT(*) AS n
+    FROM (SELECT citing_id AS id, cited_id AS other FROM edges
+          UNION ALL
+          SELECT cited_id AS id, citing_id AS other FROM edges) x
+    JOIN paper_state r ON r.paper_id = x.other AND r.status IN ('seed', 'relevant')
+    GROUP BY x.id
+) l ON l.id = p.id;
+"""
+
+
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -73,6 +111,7 @@ def connect(path: str | Path) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys=ON")
     _migrate(conn)
     conn.executescript(SCHEMA)
+    conn.executescript(VIEWS)
     return conn
 
 

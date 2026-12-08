@@ -36,6 +36,29 @@ Seeds can be DOIs, arXiv ids, Semantic Scholar ids/URLs, doi.org/arxiv.org URLs,
 
 API responses are cached in the database, so re-running is cheap.
 
+## Export and SQL
+
+```sh
+citecrawl export -o related.csv                 # seed + relevant papers as CSV
+citecrawl export --status irrelevant            # any status; repeat --status for several
+citecrawl sql "SELECT title, year FROM v_relevant ORDER BY year"
+citecrawl sql -f query.sql --format csv         # table (default), csv, or json
+```
+
+`sql` is read-only. You can query the raw tables (`papers`, `edges`, `judgments`, `paper_state`) or these views:
+
+| view | contents |
+|---|---|
+| `v_papers` | every paper's metadata plus its status and depth, with authors as a comma-separated string |
+| `v_relevant` | `v_papers` limited to seed and relevant papers |
+| `v_frontier` | remaining work: `todo = 'review'` (pending) or `'expand'` (relevant but not yet crawled) |
+| `v_relevant_links` | for each paper, how many seed/relevant papers it cites or is cited by (the review queue's sort key) |
+
+Example: irrelevant papers that many relevant papers link to (worth a second look):
+```sh
+citecrawl sql "SELECT title, relevant_links FROM v_relevant_links WHERE status = 'irrelevant' ORDER BY relevant_links DESC LIMIT 10"
+```
+
 ## Development
 
 ```sh

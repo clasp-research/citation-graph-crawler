@@ -269,6 +269,25 @@ def undo_last_judgment(conn, paper_id: str, judge_name: str = "human") -> str:
     return status
 
 
+def find_papers(conn, identifier: str, limit: int = 20) -> list[sqlite3.Row]:
+    """Find papers already in the database by S2 id, DOI, arXiv id, or title
+    substring. No API calls."""
+    from .sources.semantic_scholar import normalize_id
+
+    base = ("SELECT p.*, s.status, s.depth, s.expanded_at FROM papers p "
+            "JOIN paper_state s ON s.paper_id = p.id ")
+    norm = normalize_id(identifier)
+    if norm is not None:
+        kind, _, value = norm.partition(":") if ":" in norm else ("ID", "", norm)
+        col = {"ID": "p.id", "DOI": "lower(p.doi)", "ARXIV": "lower(p.arxiv_id)"}.get(kind)
+        if col:
+            return conn.execute(base + f"WHERE {col} = lower(?)", (value,)).fetchall()
+    return conn.execute(
+        base + "WHERE p.title LIKE ? ORDER BY COALESCE(p.citation_count, 0) DESC LIMIT ?",
+        (f"%{identifier.strip()}%", limit),
+    ).fetchall()
+
+
 # ---------------------------------------------------------------- review queue
 
 RELEVANT_LINKS_SQL = """

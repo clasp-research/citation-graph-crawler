@@ -191,6 +191,48 @@ def status(db_path: DbOpt = DEFAULT_DB):
 
 
 @app.command()
+def relabel(paper: Annotated[str, typer.Argument(help="S2 id, DOI, arXiv id, or part of the title.")],
+            label: Annotated[str, typer.Argument(help="relevant or irrelevant")],
+            db_path: DbOpt = DEFAULT_DB):
+    """Change your verdict on a paper you've already reviewed (or that's still pending)."""
+    if label not in ("relevant", "irrelevant"):
+        console.print("[red]Label must be 'relevant' or 'irrelevant'.[/red]")
+        raise typer.Exit(1)
+    conn = open_db(db_path)
+    matches = db.find_papers(conn, paper)
+    if not matches:
+        console.print(f"[red]No paper in this project matches[/red] {paper!r}.")
+        raise typer.Exit(1)
+    if len(matches) > 1:
+        console.print(f"{len(matches)} papers match {paper!r}; rerun with one of these ids:")
+        t = Table()
+        for col in ("id", "status", "year", "title"):
+            t.add_column(col, overflow="fold")
+        for m in matches:
+            t.add_row(m["id"], m["status"], str(m["year"] or ""), m["title"] or "")
+        console.print(t)
+        raise typer.Exit(1)
+    row = matches[0]
+    if row["status"] == "seed":
+        console.print("[yellow]That's a seed paper; seeds are always treated as relevant.[/yellow]")
+        raise typer.Exit(1)
+    old = row["status"]
+    if old == label:
+        console.print(f"Already {label}: {row['title']}")
+        return
+    db.judge(conn, row["id"], label, reason="relabel")
+    hidden = dedup.sweep(conn, [row["id"]])
+    console.print(f"[b]{row['title']}[/b]\n  {old} → [b]{label}[/b]")
+    if hidden:
+        console.print(f"  Hid {hidden} duplicate record(s) of this paper.")
+    if label == "relevant" and not row["expanded_at"]:
+        console.print("  Its references and citations will be fetched on the next [b]citecrawl crawl[/b].")
+    if label == "irrelevant" and row["expanded_at"]:
+        console.print("  [dim]It was already crawled; papers found through it stay in the project "
+                      "(already-judged ones keep their verdicts).[/dim]")
+
+
+@app.command()
 def export(output: Annotated[Optional[Path], typer.Option("--output", "-o", help="File to write (default: stdout).")] = None,
            status_: Annotated[Optional[list[str]], typer.Option("--status", help="Statuses to include (repeatable). Default: seed + relevant.")] = None,
            db_path: DbOpt = DEFAULT_DB):

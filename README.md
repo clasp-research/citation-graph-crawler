@@ -23,6 +23,8 @@ citecrawl status                     # where you left off + what to run next
 
 `crawl` rings the terminal bell and sends a desktop notification (macOS, or Linux with `notify-send`) when a crawl that took over 10 seconds finishes or stops on an error. Turn this off with `--no-notify`.
 
+To change a verdict later, run `citecrawl relabel <paper> relevant|irrelevant`. `<paper>` can be an S2 id, DOI, arXiv id, or part of the title; if several papers match, it lists them so you can pick an id. A paper relabelled relevant gets expanded on the next `crawl`.
+
 Seeds can be DOIs, arXiv ids, Semantic Scholar ids/URLs, doi.org/arxiv.org URLs, or titles.
 
 ### Crawl options

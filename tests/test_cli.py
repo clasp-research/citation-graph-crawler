@@ -63,3 +63,31 @@ def test_export_csv(tmp_path):
     r = runner.invoke(app, ["export", "-o", str(out), "--status", "pending", "--db", path])
     assert "Wrote 1 papers" in r.output and "c," in out.read_text()
     assert runner.invoke(app, ["export", "--status", "bogus", "--db", path]).exit_code == 1
+
+
+def test_relabel(tmp_path):
+    path = _project(tmp_path)
+    r = runner.invoke(app, ["relabel", "b", "relevant", "--db", path])
+    assert r.exit_code == 0 and "irrelevant → relevant" in r.output and "next citecrawl crawl" in r.output
+    conn = db.connect(path)
+    assert db.get_state(conn, "b")["status"] == "relevant"
+    assert "b" in {x["paper_id"] for x in db.to_expand(conn)}
+    # title substring; "Paper" matches all four papers -> ambiguous
+    r = runner.invoke(app, ["relabel", "Paper", "irrelevant", "--db", path])
+    assert r.exit_code == 1 and "4 papers match" in r.output
+    assert runner.invoke(app, ["relabel", "Paper c", "irrelevant", "--db", path]).exit_code == 0
+    assert db.get_state(conn, "c")["status"] == "irrelevant"
+    r = runner.invoke(app, ["relabel", "s", "irrelevant", "--db", path])
+    assert r.exit_code == 1 and "seed" in r.output
+    assert runner.invoke(app, ["relabel", "zzz", "relevant", "--db", path]).exit_code == 1
+    assert runner.invoke(app, ["relabel", "a", "unsure", "--db", path]).exit_code == 1
+
+
+def test_find_papers_by_doi(tmp_path):
+    from citecrawl.models import Paper
+    conn = db.connect(tmp_path / "x.db")
+    db.upsert_paper(conn, Paper(id="0" * 40, title="T", doi="10.1234/AbC"))
+    db.insert_state(conn, "0" * 40, "pending", 1, None)
+    assert [r["id"] for r in db.find_papers(conn, "10.1234/abc")] == ["0" * 40]
+    assert [r["id"] for r in db.find_papers(conn, "https://doi.org/10.1234/ABC")] == ["0" * 40]
+    assert [r["id"] for r in db.find_papers(conn, "0" * 40)] == ["0" * 40]

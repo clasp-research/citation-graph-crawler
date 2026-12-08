@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -73,6 +74,7 @@ def seed(ids: Annotated[Optional[list[str]], typer.Argument(help="DOIs, arXiv id
 def crawl(max_depth: Annotated[Optional[int], typer.Option(help="Don't expand papers this many hops from a seed.")] = None,
           max_citations: Annotated[Optional[int], typer.Option(help="Keep at most N citing papers per paper (rest deferred).")] = 500,
           include_deferred: Annotated[bool, typer.Option(help="Move all deferred papers into the review queue.")] = False,
+          notify: Annotated[bool, typer.Option(help="Desktop notification + bell when a crawl longer than 10s finishes.")] = True,
           db_path: DbOpt = DEFAULT_DB):
     """Fetch references and citations for every seed/relevant paper not yet expanded."""
     conn = open_db(db_path)
@@ -82,7 +84,7 @@ def crawl(max_depth: Annotated[Optional[int], typer.Option(help="Don't expand pa
     todo = db.to_expand(conn, max_depth)
     if not todo:
         console.print("Nothing to expand. Review pending papers with [b]citecrawl review[/b].")
-        _print_status(conn)
+        _print_status(conn, db_path)
         return
     src = source(conn)
 
@@ -90,7 +92,15 @@ def crawl(max_depth: Annotated[Optional[int], typer.Option(help="Don't expand pa
         p = db.get_paper(conn, row["paper_id"])
         console.print(f"[{i + 1}/{total}] expanding [b]{(p['title'] or row['paper_id'])[:90]}[/b]")
 
-    result = crawler.crawl(conn, src, max_depth, max_citations, on_progress=progress)
+    from .notify import notify as send_notification
+    from .sources.semantic_scholar import S2Error
+    started = time.monotonic()
+    try:
+        result = crawler.crawl(conn, src, max_depth, max_citations, on_progress=progress)
+    except S2Error:
+        if notify and time.monotonic() - started > 10:
+            send_notification("citecrawl: crawl stopped", "Semantic Scholar error; see the terminal.")
+        raise
     dups = dedup.sweep(conn)
     for e in result.expanded:
         msg = f"    {e.references} refs, {e.citations} citers → {e.new_pending} new to review"
@@ -102,6 +112,8 @@ def crawl(max_depth: Annotated[Optional[int], typer.Option(help="Don't expand pa
     pending = db.status_counts(conn)["pending"]
     console.print(f"\n[b]{pending}[/b] papers to review "
                   f"({src.requests_made} API requests). Next: [b]citecrawl review[/b]")
+    if notify and time.monotonic() - started > 10:
+        send_notification("citecrawl: crawl finished", f"{pending} papers ready to review")
 
 
 @app.command()
@@ -112,30 +124,70 @@ def review(db_path: DbOpt = DEFAULT_DB):
     dedup.sweep(conn)
     n = run_review(conn)
     console.print(f"Labelled {n} papers.")
-    _print_status(conn)
+    _print_status(conn, db_path)
 
 
-def _print_status(conn):
+def _ago(ts: str | None) -> str:
+    if not ts:
+        return "never"
+    from datetime import datetime, timezone
+    secs = (datetime.now(timezone.utc) - datetime.fromisoformat(ts)).total_seconds()
+    for unit, n in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if secs >= n:
+            k = int(secs // n)
+            return f"{k} {unit}{'s' if k != 1 else ''} ago"
+    return "just now"
+
+
+def _print_status(conn, path: Path | None = None):
     c = db.status_counts(conn)
-    t = Table(title="Papers by status")
+    t = Table(title=f"Papers by status{f' — {path.name}' if path else ''}")
     t.add_column("status")
     t.add_column("count", justify="right")
+    t.add_column("meaning", style="dim")
+    meaning = {
+        "seed": "your starter papers",
+        "pending": "waiting for your review",
+        "relevant": "you marked relevant",
+        "irrelevant": "you marked not relevant",
+        "unsure": "flagged by an automatic judge",
+        "deferred": "cut by --max-citations (not queued)",
+        "duplicate": "same DOI/arXiv id as a decided paper (hidden)",
+    }
     for s in db.STATUSES:
-        t.add_row(s, str(c[s]))
+        if c[s] or s in ("seed", "pending", "relevant", "irrelevant"):
+            t.add_row(s, str(c[s]), meaning[s])
     console.print(t)
+
+    last_crawl = conn.execute("SELECT MAX(expanded_at) t FROM paper_state").fetchone()["t"]
+    last_review = conn.execute(
+        "SELECT MAX(created_at) t FROM judgments WHERE judge = 'human'").fetchone()["t"]
+    console.print(f"[dim]Last crawl: {_ago(last_crawl)} · last review: {_ago(last_review)}[/dim]\n")
+
     unexpanded = len(db.to_expand(conn))
+    steps = []
+    if c["seed"] == 0:
+        steps.append("Add starter papers: [b]citecrawl seed <DOI | arXiv id | title> ...[/b]")
+    if c["pending"]:
+        steps.append(f"Review {c['pending']} pending papers: [b]citecrawl review[/b]")
     if unexpanded:
-        console.print(f"{unexpanded} seed/relevant papers not yet expanded → [b]citecrawl crawl[/b]")
-    elif c["pending"]:
-        console.print(f"{c['pending']} papers awaiting review → [b]citecrawl review[/b]")
+        steps.append(f"Fetch citations for {unexpanded} seed/relevant papers not yet expanded: "
+                     "[b]citecrawl crawl[/b]")
+    if steps:
+        console.print("[b]Next:[/b]")
+        for i, step in enumerate(steps, 1):
+            console.print(f"  {i}. {step}")
     else:
         console.print("[green]Done:[/green] nothing pending and every relevant paper has been expanded.")
+        if c["deferred"]:
+            console.print(f"  {c['deferred']} citing papers were deferred by --max-citations; "
+                          "to review them too: [b]citecrawl crawl --include-deferred[/b]")
 
 
 @app.command()
 def status(db_path: DbOpt = DEFAULT_DB):
     """Show counts and what to do next."""
-    _print_status(open_db(db_path))
+    _print_status(open_db(db_path), db_path)
 
 
 def main():

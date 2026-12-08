@@ -18,8 +18,10 @@ citecrawl seed 10.1145/3292500.3330701 arXiv:1706.03762 "Some Paper Title"
 citecrawl crawl                      # fetch refs + citers of seeds and relevant papers
 citecrawl review                     # y/↑ relevant, n/↓ not, s/→ skip, z/← undo, o open, q quit
 citecrawl crawl                      # expand what you marked relevant; repeat until `status` says done
-citecrawl status
+citecrawl status                     # where you left off + what to run next
 ```
+
+`crawl` rings the terminal bell and sends a desktop notification (macOS, or Linux with `notify-send`) when a crawl that took over 10 seconds finishes or stops on an error. Turn this off with `--no-notify`.
 
 Seeds can be DOIs, arXiv ids, Semantic Scholar ids/URLs, doi.org/arxiv.org URLs, or titles.
 

@@ -75,13 +75,15 @@ def crawl(max_depth: Annotated[Optional[int], typer.Option(help="Don't expand pa
           max_citations: Annotated[Optional[int], typer.Option(help="Keep at most N citing papers per paper (rest deferred).")] = 500,
           include_deferred: Annotated[bool, typer.Option(help="Move all deferred papers into the review queue.")] = False,
           notify: Annotated[bool, typer.Option(help="Desktop notification + bell when a crawl longer than 10s finishes.")] = True,
+          refetch_refs: Annotated[bool, typer.Option(help="Re-check reference lists of papers already crawled (e.g. to pick up the OpenAlex fallback).")] = False,
+          openalex: Annotated[bool, typer.Option(help="Use OpenAlex to fill in references Semantic Scholar is missing.")] = True,
           db_path: DbOpt = DEFAULT_DB):
     """Fetch references and citations for every seed/relevant paper not yet expanded."""
     conn = open_db(db_path)
     if include_deferred:
         n = crawler.promote_deferred(conn)
         console.print(f"Moved {n} deferred papers to pending.")
-    todo = db.to_expand(conn, max_depth)
+    todo = db.to_expand(conn, max_depth, include_expanded=refetch_refs)
     if not todo:
         console.print("Nothing to expand. Review pending papers with [b]citecrawl review[/b].")
         _print_status(conn, db_path)
@@ -96,14 +98,29 @@ def crawl(max_depth: Annotated[Optional[int], typer.Option(help="Don't expand pa
     from .sources.semantic_scholar import S2Error
     started = time.monotonic()
     try:
-        result = crawler.crawl(conn, src, max_depth, max_citations, on_progress=progress)
+        fallback = None
+        if openalex:
+            from .sources.openalex import OpenAlex
+            fallback = crawler.make_ref_fallback(src, OpenAlex(conn))
+        result = crawler.crawl(conn, src, max_depth, max_citations, on_progress=progress,
+                               ref_fallback=fallback, refetch=refetch_refs)
     except S2Error:
         if notify and time.monotonic() - started > 10:
             send_notification("citecrawl: crawl stopped", "Semantic Scholar error; see the terminal.")
         raise
     dups = dedup.sweep(conn)
     for e in result.expanded:
-        msg = f"    {e.references} refs, {e.citations} citers → {e.new_pending} new to review"
+        notes = []
+        if e.refs_elided:
+            notes.append("publisher withholds refs from S2")
+        if e.refs_unresolved:
+            notes.append(f"{e.refs_unresolved} refs unmatched in S2")
+        if e.refs_recovered:
+            notes.append(f"[green]+{e.refs_recovered} via OpenAlex[/green]")
+        elif (e.refs_elided or e.refs_unresolved) and openalex:
+            notes.append("OpenAlex found nothing extra")
+        note = f" [yellow]({'; '.join(notes)})[/yellow]" if notes else ""
+        msg = f"    {e.references} refs{note}, {e.citations} citers → {e.new_pending} new to review"
         if e.deferred:
             msg += f" ([yellow]{e.deferred} deferred by --max-citations[/yellow])"
         console.print(msg)

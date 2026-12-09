@@ -61,3 +61,61 @@ def test_max_citations_defers_and_ranks(conn):
     assert res.deferred == 3
     assert [p for p in ("c0", "c1", "c2", "c4") if st[p] == "pending"] == ["c0"]
     assert crawler.promote_deferred(conn) == 3
+
+
+class GappySource(FakeSource):
+    """FakeSource whose reference lists can be withheld or partly unmatched."""
+
+    def __init__(self, cites, elided=(), unresolved=None):
+        super().__init__(cites)
+        self.elided = set(elided)
+        self.unresolved = unresolved or {}
+
+    def reference_report(self, pid):
+        from citecrawl.sources.semantic_scholar import RefReport
+        if pid in self.elided:
+            return RefReport(elided=True)
+        refs = list(self.references(pid))
+        n = self.unresolved.get(pid, 0)
+        return RefReport(papers=refs, listed=len(refs) + n, unresolved=n)
+
+
+def test_fallback_fills_elided_references(conn):
+    src = GappySource({"s": ["a", "b"]}, elided={"s"})
+    extra = FakeSource({"x": ["a", "b", "z"]}).papers
+    calls = []
+
+    def fallback(row):
+        calls.append(row["id"])
+        return [extra["a"], extra["b"], extra["z"]]
+
+    crawler.add_seed(conn, src, "s")
+    res = crawler.crawl(conn, src, ref_fallback=fallback).expanded[0]
+    assert calls == ["s"] and res.refs_elided and res.refs_recovered == 3
+    assert {r["cited_id"] for r in conn.execute("SELECT cited_id FROM edges WHERE citing_id='s'")} == {"a", "b", "z"}
+
+
+def test_fallback_only_used_when_s2_has_gaps(conn):
+    src = GappySource({"s": ["a"], "t": ["b"]}, unresolved={"t": 2})
+    calls = []
+
+    def fallback(row):
+        calls.append(row["id"])
+        return [src.papers["b"], FakeSource({"q": []}).papers["q"]]
+
+    crawler.add_seed(conn, src, "s")
+    crawler.add_seed(conn, src, "t")
+    res = {e.paper_id: e for e in crawler.crawl(conn, src, ref_fallback=fallback).expanded}
+    assert calls == ["t"]                      # s's list was complete
+    assert res["t"].refs_unresolved == 2 and res["t"].refs_recovered == 1  # b already known from S2
+
+
+def test_refetch_reexpands_done_papers(conn):
+    src = GappySource({"s": ["a"]}, elided={"s"})
+    crawler.add_seed(conn, src, "s")
+    crawler.crawl(conn, src)                   # no fallback: nothing found
+    assert crawler.crawl(conn, src).expanded == []
+    res = crawler.crawl(conn, src, refetch=True,
+                        ref_fallback=lambda row: [src.papers["a"]]).expanded
+    assert [e.refs_recovered for e in res] == [1]
+    assert db.get_state(conn, "a")["status"] == "pending"

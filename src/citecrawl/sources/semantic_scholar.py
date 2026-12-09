@@ -6,6 +6,7 @@ import os
 import re
 import sqlite3
 import time
+from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
 from urllib.parse import quote, urlencode
 
@@ -22,6 +23,14 @@ MAX_OFFSET = 10_000  # S2 refuses offset+limit beyond this on list endpoints
 
 class S2Error(RuntimeError):
     pass
+
+
+@dataclass
+class RefReport:
+    papers: list[Paper] = field(default_factory=list)
+    listed: int = 0       # references S2 lists, matched to a paper record or not
+    unresolved: int = 0   # listed but with no S2 paper record
+    elided: bool = False  # publisher withheld the reference list
 
 
 def normalize_id(identifier: str) -> str | None:
@@ -176,7 +185,36 @@ class SemanticScholar:
             offset = data["next"]
 
     def references(self, paper_id: str) -> Iterator[Paper]:
-        return self._list(paper_id, "references", "citedPaper")
+        return iter(self.reference_report(paper_id).papers)
+
+    def reference_report(self, paper_id: str) -> "RefReport":
+        """References plus how complete S2's list is: publishers sometimes withhold
+        reference lists entirely ('elided'), and some listed references don't
+        match any S2 paper record ('unresolved')."""
+        report = RefReport()
+        offset = 0
+        while offset < MAX_OFFSET:
+            limit = min(PAGE, MAX_OFFSET - offset - 1)
+            if limit <= 0:
+                break
+            data = self._request(f"/paper/{paper_id}/references",
+                                 {"fields": FIELDS, "offset": offset, "limit": limit})
+            if not data:
+                break
+            disclaimer = json.dumps(data.get("citingPaperInfo") or {})
+            if data.get("data") is None and "elided by the publisher" in disclaimer:
+                report.elided = True
+            for item in data.get("data") or []:
+                report.listed += 1
+                p = item.get("citedPaper") or {}
+                if p.get("paperId"):
+                    report.papers.append(Paper.from_s2(p))
+                else:
+                    report.unresolved += 1
+            if "next" not in data:
+                break
+            offset = data["next"]
+        return report
 
     def citations(self, paper_id: str) -> Iterator[Paper]:
         return self._list(paper_id, "citations", "citingPaper")

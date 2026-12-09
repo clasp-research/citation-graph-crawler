@@ -27,6 +27,10 @@ To change a verdict later, run `citecrawl relabel <paper> relevant|irrelevant`. 
 
 Seeds can be DOIs, arXiv ids, Semantic Scholar ids/URLs, doi.org/arxiv.org URLs, or titles.
 
+### Missing references
+
+Semantic Scholar's reference lists have gaps. Some publishers (IEEE, for example) withhold them entirely, and some listed references don't match any S2 paper. When that happens, `crawl` gets the paper's reference list from [OpenAlex](https://openalex.org) (free, no key needed) and converts the DOIs to S2 papers with one batch request. The crawl output says when this happened, e.g. `27 refs (publisher withholds refs from S2; +27 via OpenAlex)`. References with no DOI anywhere, such as IACR ePrint-only papers, still can't be recovered: S2 doesn't support lookups by ePrint ID, and title matching costs one request per paper. `--no-openalex` turns the fallback off. `crawl --refetch-refs` re-checks papers you've already crawled.
+
 ### Crawl options
 - `--max-citations N` (default 500): highly cited papers can have tens of thousands of citers. Only the top N are queued for review. Citers are ranked by how many already-relevant papers they're linked to, then by citation count. The rest are kept as `deferred`. A deferred paper becomes pending automatically if a later crawl reaches it through another paper, or you can run `crawl --include-deferred` to queue them all.
 - `--max-depth D`: don't expand papers more than D hops from a seed.

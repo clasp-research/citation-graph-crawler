@@ -209,20 +209,20 @@ def mark_expanded(conn, paper_id: str) -> None:
     conn.execute("UPDATE paper_state SET expanded_at = ? WHERE paper_id = ?", (now(), paper_id))
 
 
-def to_expand(conn, max_depth: int | None = None) -> list[sqlite3.Row]:
+def to_expand(conn, max_depth: int | None = None, include_expanded: bool = False) -> list[sqlite3.Row]:
     """Seed/relevant papers not yet expanded, plus duplicates of them (a preprint's
     citers are real citers of the work)."""
     sql = """
         SELECT s.* FROM paper_state s
         LEFT JOIN paper_state c ON c.paper_id = s.duplicate_of
-        WHERE s.expanded_at IS NULL
+        WHERE (s.expanded_at IS NULL OR ?)
           AND (s.status IN ('seed','relevant')
                OR (s.status = 'duplicate' AND c.status IN ('seed','relevant')))
     """
-    params: tuple = ()
+    params: tuple = (int(include_expanded),)
     if max_depth is not None:
         sql += " AND s.depth < ?"
-        params = (max_depth,)
+        params += (max_depth,)
     return conn.execute(sql + " ORDER BY s.depth, s.paper_id", params).fetchall()
 
 

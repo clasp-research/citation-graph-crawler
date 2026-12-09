@@ -17,6 +17,9 @@ class ExpandResult:
     citations: int = 0
     new_pending: int = 0
     deferred: int = 0
+    refs_elided: bool = False   # publisher withheld S2's reference list
+    refs_unresolved: int = 0    # S2-listed references with no S2 record
+    refs_recovered: int = 0     # extra references found via the fallback
 
 
 @dataclass
@@ -74,13 +77,38 @@ def _record_neighbour(conn, paper: Paper, parent_id: str, depth: int, status: st
     return False
 
 
+RefFallback = Callable[[sqlite3.Row], "list[Paper] | None"]
+
+
+def _references(conn, source, paper_id: str, res: ExpandResult,
+                ref_fallback: RefFallback | None) -> list[Paper]:
+    """S2's references, topped up from the fallback when S2's list is withheld or
+    has entries it couldn't match to a paper."""
+    if hasattr(source, "reference_report"):
+        report = source.reference_report(paper_id)
+        refs = list(report.papers)
+        res.refs_elided, res.refs_unresolved = report.elided, report.unresolved
+        needs_fallback = report.elided or report.unresolved > 0 or report.listed == 0
+    else:
+        refs = list(source.references(paper_id))
+        needs_fallback = False
+    if needs_fallback and ref_fallback is not None:
+        extra = ref_fallback(db.get_paper(conn, paper_id)) or []
+        known = {r.id for r in refs}
+        added = [p for p in extra if p.id not in known and p.id != paper_id]
+        res.refs_recovered = len({p.id for p in added})
+        refs += added
+    return refs
+
+
 def expand(conn: sqlite3.Connection, source: CitationSource, paper_id: str,
-           max_citations: int | None = None) -> ExpandResult:
+           max_citations: int | None = None,
+           ref_fallback: RefFallback | None = None) -> ExpandResult:
     state = db.get_state(conn, paper_id)
     depth = state["depth"] + 1
     res = ExpandResult(paper_id)
 
-    for ref in source.references(paper_id):
+    for ref in _references(conn, source, paper_id, res, ref_fallback):
         res.references += 1
         db.add_edge(conn, paper_id, ref.id)
         res.new_pending += _record_neighbour(conn, ref, paper_id, depth, "pending")
@@ -114,15 +142,28 @@ def expand(conn: sqlite3.Connection, source: CitationSource, paper_id: str,
 
 def crawl(conn: sqlite3.Connection, source: CitationSource, max_depth: int | None = None,
           max_citations: int | None = None,
-          on_progress: Callable[[int, int, sqlite3.Row], None] | None = None) -> CrawlResult:
-    """Expand every seed/relevant paper that hasn't been expanded yet (one round)."""
+          on_progress: Callable[[int, int, sqlite3.Row], None] | None = None,
+          ref_fallback: RefFallback | None = None, refetch: bool = False) -> CrawlResult:
+    """Expand every seed/relevant paper that hasn't been expanded yet (one round).
+    With refetch=True, also re-expand ones already done (S2 responses are cached,
+    so this mainly re-runs the reference fallback)."""
     result = CrawlResult()
-    todo = db.to_expand(conn, max_depth)
+    todo = db.to_expand(conn, max_depth, include_expanded=refetch)
     for i, row in enumerate(todo):
         if on_progress:
             on_progress(i, len(todo), row)
-        result.expanded.append(expand(conn, source, row["paper_id"], max_citations))
+        result.expanded.append(expand(conn, source, row["paper_id"], max_citations, ref_fallback))
     return result
+
+
+def make_ref_fallback(s2, openalex) -> RefFallback:
+    """OpenAlex reference DOIs -> S2 papers via one batch request per 500."""
+    def fallback(row) -> list[Paper] | None:
+        dois = openalex.reference_dois(row["doi"], row["arxiv_id"])
+        if not dois:
+            return None
+        return [p for p in s2.get_papers([f"DOI:{d}" for d in dois]) if p is not None]
+    return fallback
 
 
 def promote_deferred(conn: sqlite3.Connection) -> int:

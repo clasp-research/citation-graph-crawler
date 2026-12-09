@@ -368,31 +368,10 @@ def llm_setup(topic: Annotated[Optional[str], typer.Option(help="Description of 
         console.print("[yellow]Set a topic before running triage or auto.[/yellow]")
 
 
-@app.command()
-def triage(model: Annotated[Optional[str], typer.Option(help="Any LiteLLM model string, e.g. anthropic/claude-opus-5-5, openai/gpt-5, ollama/llama3.1. Default: the one set with llm-setup.")] = None,
-           mode: Annotated[str, typer.Option(help="hybrid: you review the papers the LLM is unsure about. auto: unsure counts as irrelevant.")] = "hybrid",
-           limit: Annotated[Optional[int], typer.Option(help="Judge at most N papers (in review-queue order).")] = None,
-           concurrency: Annotated[int, typer.Option(help="Parallel LLM requests.")] = 4,
-           yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip the cost confirmation.")] = False,
-           db_path: DbOpt = DEFAULT_DB):
-    """Have an LLM judge pending papers as relevant / irrelevant / unsure."""
+def _run_triage(conn, rows, model: str, topic_text: str, mode: str, concurrency: int, yes: bool,
+                what: str = "triage") -> None:
+    """Shared by triage and rejudge: estimate, budget check, confirm, run, summarize."""
     from . import triage as tr
-
-    if mode not in tr.MODES:
-        console.print(f"[red]--mode must be one of: {', '.join(tr.MODES)}[/red]")
-        raise typer.Exit(1)
-    conn = open_db(db_path)
-    topic_text = db.get_setting(conn, "topic")
-    if not topic_text:
-        console.print("[red]Set a topic description first:[/red] [b]citecrawl llm-setup[/b] "
-                      "(a few sentences on what counts as relevant works best).")
-        raise typer.Exit(1)
-    model = model or db.get_setting(conn, "llm_model") or tr.DEFAULT_MODEL
-    rows = tr.candidates(conn, model, limit)
-    if not rows:
-        console.print(f"No pending papers left for {model} to judge.")
-        _print_status(conn, db_path)
-        return
     system = tr.build_system_prompt(conn, topic_text)
     est = tr.estimate(conn, rows, model, system)
     cost = f"~${est.cost:.2f}" if est.cost is not None else "unknown (model not in LiteLLM's price table)"
@@ -440,8 +419,73 @@ def triage(model: Annotated[Optional[str], typer.Option(help="Any LiteLLM model 
     dedup.sweep(conn)
     if time.monotonic() - started > 10:
         from .notify import notify as send_notification
-        send_notification("citecrawl: triage finished",
+        send_notification(f"citecrawl: {what} finished",
                           f"{counts['relevant']} relevant, {counts['unsure']} unsure")
+
+
+@app.command()
+def triage(model: Annotated[Optional[str], typer.Option(help="Any LiteLLM model string, e.g. anthropic/claude-opus-5-5, openai/gpt-5, ollama/llama3.1. Default: the one set with llm-setup.")] = None,
+           mode: Annotated[str, typer.Option(help="hybrid: you review the papers the LLM is unsure about. auto: unsure counts as irrelevant.")] = "hybrid",
+           limit: Annotated[Optional[int], typer.Option(help="Judge at most N papers (in review-queue order).")] = None,
+           concurrency: Annotated[int, typer.Option(help="Parallel LLM requests.")] = 4,
+           yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip the cost confirmation.")] = False,
+           db_path: DbOpt = DEFAULT_DB):
+    """Have an LLM judge pending papers as relevant / irrelevant / unsure."""
+    from . import triage as tr
+
+    if mode not in tr.MODES:
+        console.print(f"[red]--mode must be one of: {', '.join(tr.MODES)}[/red]")
+        raise typer.Exit(1)
+    conn = open_db(db_path)
+    topic_text = db.get_setting(conn, "topic")
+    if not topic_text:
+        console.print("[red]Set a topic description first:[/red] [b]citecrawl llm-setup[/b] "
+                      "(a few sentences on what counts as relevant works best).")
+        raise typer.Exit(1)
+    model = model or db.get_setting(conn, "llm_model") or tr.DEFAULT_MODEL
+    rows = tr.candidates(conn, model, limit)
+    if not rows:
+        console.print(f"No pending papers left for {model} to judge.")
+        _print_status(conn, db_path)
+        return
+    _run_triage(conn, rows, model, topic_text, mode, concurrency, yes)
+    _print_status(conn, db_path)
+
+
+@app.command()
+def rejudge(all_: Annotated[bool, typer.Option("--all", help="Re-judge every LLM verdict (relevant, irrelevant and unsure), not just unsure ones.")] = False,
+            model: Annotated[Optional[str], typer.Option(help="Model for this run (default: the one set with llm-setup).")] = None,
+            mode: Annotated[str, typer.Option(help="hybrid: unsure papers wait for you. auto: unsure counts as irrelevant.")] = "hybrid",
+            limit: Annotated[Optional[int], typer.Option(help="Re-judge at most N papers (in review-queue order).")] = None,
+            concurrency: Annotated[int, typer.Option(help="Parallel LLM requests.")] = 4,
+            yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip the cost confirmation.")] = False,
+            db_path: DbOpt = DEFAULT_DB):
+    """Have the LLM judge again papers it already judged, e.g. after you improve the topic.
+
+    By default only papers it marked unsure; --all includes its relevant/irrelevant
+    verdicts too. Papers you've judged yourself are never sent. The new verdict
+    replaces the old one (which stays in the history)."""
+    from . import triage as tr
+
+    if mode not in tr.MODES:
+        console.print(f"[red]--mode must be one of: {', '.join(tr.MODES)}[/red]")
+        raise typer.Exit(1)
+    conn = open_db(db_path)
+    topic_text = db.get_setting(conn, "topic")
+    if not topic_text:
+        console.print("[red]Set a topic description first:[/red] [b]citecrawl llm-setup[/b]")
+        raise typer.Exit(1)
+    model = model or db.get_setting(conn, "llm_model") or tr.DEFAULT_MODEL
+    statuses = ("relevant", "irrelevant", "unsure") if all_ else ("unsure",)
+    rows = tr.rejudge_candidates(conn, statuses, limit)
+    if not rows:
+        console.print("Nothing to re-judge: no " + ("LLM verdicts" if all_ else "papers the LLM marked unsure")
+                      + " that you haven't judged yourself.")
+        return
+    console.print(f"Re-judging {len(rows)} paper(s) the LLM marked {' / '.join(statuses)}, "
+                  "with the current topic:")
+    console.print(f"[dim]{topic_text}[/dim]\n")
+    _run_triage(conn, rows, model, topic_text, mode, concurrency, yes, what="rejudge")
     _print_status(conn, db_path)
 
 

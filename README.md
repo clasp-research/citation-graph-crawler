@@ -191,6 +191,11 @@ Explore the citation graph in your browser: which papers your relevant papers le
 - **Hover** a paper for its title, authors and year, with its citation links highlighted. **Click** it (or a list entry) for the details at the top of the sidebar: abstract, venue, status, citation counts, link, and its neighbours among your relevant papers. Esc, × or clicking the background closes it.
 - Edges are citation links, drawn undirected. The page loads Cytoscape.js from cdnjs, so it needs internet access.
 
+### `rejudge [--all]`
+Have the LLM judge again papers it has already judged, for example after you improve the topic with `llm-setup`. By default it re-judges the papers the LLM marked `unsure`; `--all` also re-judges its relevant and irrelevant verdicts. Papers you've judged yourself are never sent, since your verdict wins anyway. The new verdict replaces the old one, which stays in the history. Like `triage`, it shows the estimated cost and asks before running, respects the project budget, and takes `--model`, `--mode`, `--limit`, `--concurrency` and `-y`.
+
+A paper the LLM had marked relevant may already have been crawled. If the re-judge marks it irrelevant, the papers found through it stay in the project, the same as with `relabel`.
+
 ### `export [-o FILE] [--status S ...]`
 Write papers as CSV. By default it exports seed and relevant papers to stdout. Repeat `--status` to include several statuses. Columns: id, title, authors, year, venue, citation_count, status, depth, doi, url. For other columns (abstract, arxiv_id, …), use `sql … --format csv` on `v_papers`.
 

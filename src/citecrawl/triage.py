@@ -117,6 +117,17 @@ def candidates(conn: sqlite3.Connection, model: str, limit: int | None = None) -
     return [r for r in rows if r["id"] not in judged]
 
 
+def rejudge_candidates(conn: sqlite3.Connection, statuses: tuple[str, ...],
+                       limit: int | None = None) -> list[sqlite3.Row]:
+    """Papers whose current verdict came from an LLM (never judged by a human),
+    in the given statuses, in review-queue order."""
+    rows = db.review_queue(conn, statuses, limit=1_000_000)
+    llm = {r[0] for r in conn.execute("SELECT DISTINCT paper_id FROM judgments WHERE judge LIKE 'llm:%'")}
+    human = {r[0] for r in conn.execute("SELECT DISTINCT paper_id FROM judgments WHERE judge = 'human'")}
+    out = [r for r in rows if r["id"] in llm and r["id"] not in human]
+    return out[:limit] if limit else out
+
+
 # ------------------------------------------------------------------ cost estimate
 
 @dataclass

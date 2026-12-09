@@ -69,8 +69,7 @@ def test_eprint_titles_drive_s2_search(indexed):
         queries.append(q)
         return [s2_sumcheck] if "Zero Knowledge Sumcheck and its Applications" in q else []
 
-    found = match_titles(["A zero knowledgesumcheckanditsapplications"], bulk, lambda t: None,
-                         eprint_lookup=idx.lookup)
+    found = match_titles(["A zero knowledgesumcheckanditsapplications"], idx.lookup, bulk, lambda t: None)
     assert found["A zero knowledgesumcheckanditsapplications"].id == "sum"
     assert queries == ['"A Zero Knowledge Sumcheck and its Applications"']  # clean ePrint title used
 

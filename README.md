@@ -69,12 +69,11 @@ citecrawl review                     # in another terminal, any time; your verdi
 
 When this happens, `crawl` fetches the paper's reference list from OpenAlex by DOI and converts the DOIs to S2 papers with one batch request. The crawl output shows what happened, e.g. `27 refs (publisher withholds refs from S2; +27 via OpenAlex)`.
 
-The references still missing after that usually have no DOI, such as IACR ePrint-only papers (S2 can't look those up by ePrint ID). **Title matching** handles these. You turn it on per project with `citecrawl init --match-titles`; after that, `crawl` and `auto` use it automatically. For each unmatched reference string, it:
-1. checks it against the [IACR ePrint](https://eprint.iacr.org) title listing, stored locally in the project. The listing is one ~7 MB download (about a second), refreshed automatically when it's over a week old. Only titles and authors are used, never PDFs.
-2. throws out strings that don't look like paper titles (repos, products, URLs), unless they matched an ePrint title, and cleans up the rest (strips leading years, splits run-together words).
-3. searches S2 for many titles per request, using the clean ePrint title where there is one, then looks up any leftovers one at a time.
+The references still missing after that usually have no DOI. Many are IACR ePrint-only papers, which S2 can't look up by ePrint ID. **Title matching** recovers those. You turn it on per project with `citecrawl init --match-titles`; after that, `crawl` and `auto` use it automatically. For each unmatched reference string, it:
+1. checks the string against the [IACR ePrint](https://eprint.iacr.org) title listing, stored locally in the project, ignoring spacing, case and punctuation (S2's text for these references is often mangled, e.g. `2022. Nova:Recursivezero-knowledge arguments…`). The listing is one ~7 MB download (about a second), refreshed automatically when it's over a week old. Only titles and authors are used, never PDFs.
+2. searches S2 for the clean ePrint titles, many per request, then looks up any not found that way one at a time.
 
-A match is accepted only if its title agrees with the original string (or the ePrint title) once spacing, case and punctuation are ignored. That means cleanup mistakes can't produce wrong matches. Title matching costs extra S2 requests (one batch per paper, plus about one per leftover), so it's slow without an S2 API key.
+A reference that has no DOI, isn't found through OpenAlex, and doesn't match an ePrint title is dropped. Those are mostly repos, websites and news articles. A match is accepted only if S2's title agrees with the ePrint title once spacing, case and punctuation are ignored.
 
 **Caching.** Every API response is saved in the project database, so re-runs, resuming after Ctrl-C or a crash, and `--refetch-refs` only send requests for new work.
 

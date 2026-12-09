@@ -1,31 +1,25 @@
-import pytest
-
 from citecrawl import crawler, db
 from citecrawl.models import Paper
-from citecrawl.title_match import clean, looks_like_paper, match_titles, pack, same_title, strip_prefix
+from citecrawl.title_match import match_titles, pack, same_title, strip_prefix
 
 from .test_crawler import GappySource
 
 NOVA = Paper(id="nova", title="Nova: Recursive Zero-Knowledge Arguments from Folding Schemes")
 ZKIMG = Paper(id="zkimg", title="ZK-IMG: Attested Images via Zero-Knowledge Proofs to Fight Disinformation")
-SUMCHECK = Paper(id="sum", title="Modular Sumcheck Proofs with Applications to Machine Learning and Image Processing")
+SUMCHECK = Paper(id="sum", title="A Zero Knowledge Sumcheck and its Applications")
+
+EPRINT = {  # raw (mangled) reference string -> clean ePrint title
+    "2022. Nova:Recursivezero-knowledge arguments from folding schemes": NOVA.title,
+    "2022.ZK-IMG:Attested ImagesviaZero-KnowledgeProofstoFightDisinformation": ZKIMG.title,
+    "A zero knowledgesumcheckanditsapplications": SUMCHECK.title,
+}
 
 
 def test_strip_prefix_and_same_title():
     assert strip_prefix("2022. Nova:Recursive") == "Nova:Recursive"
     assert strip_prefix(". Using ZK Proofs") == "Using ZK Proofs"
     assert same_title("2022. Nova:Recursivezero-knowledge arguments from folding schemes", NOVA.title)
-    assert same_title("2022.ZK-IMG:Attested ImagesviaZero-KnowledgeProofstoFightDisinformation", ZKIMG.title)
     assert not same_title("Nova: Recursive arguments", "Nova Scotia tourism guide")
-
-
-def test_clean_and_filter():
-    assert clean("2022. Nova:Recursivezero-knowledge arguments") == "Nova: Recursive zero-knowledge arguments"
-    assert "Proofs for" in clean("TrustNobody:Privacy-PreservingProofsforEditedPhotos")
-    assert not looks_like_paper("2024. nova-scotia")
-    assert not looks_like_paper("2023. Midjourney")
-    assert not looks_like_paper("https://github.com/foo/bar is a great repo")
-    assert looks_like_paper("A zero knowledgesumcheckanditsapplications")
 
 
 def test_pack_respects_budget():
@@ -35,11 +29,8 @@ def test_pack_respects_budget():
     assert all(len(b) < 20 for b in batches)
 
 
-def test_match_titles_batches_then_falls_back():
-    raws = ["2022. Nova:Recursivezero-knowledge arguments from folding schemes",
-            "2022.ZK-IMG:Attested ImagesviaZero-KnowledgeProofstoFightDisinformation",
-            "2023. Modular Sumcheck Proofs with Applications to Machine LearningandImageProcessing",
-            "2023. Midjourney"]
+def test_only_eprint_matches_are_looked_up():
+    raws = list(EPRINT) + ["2023. Midjourney", "Some real paper that is not on ePrint at all"]
     bulk_queries, singles = [], []
 
     def bulk(q):
@@ -50,27 +41,35 @@ def test_match_titles_batches_then_falls_back():
         singles.append(t)
         return SUMCHECK if "Sumcheck" in t else None
 
-    found = match_titles(raws, bulk, single)
-    assert {k: v.id for k, v in found.items()} == {raws[0]: "nova", raws[1]: "zkimg", raws[2]: "sum"}
-    assert len(bulk_queries) == 1 and bulk_queries[0].count(" | ") == 2  # Midjourney skipped
-    assert all(ch not in bulk_queries[0].replace('" | "', "") for ch in "-|+*")
-    assert len(singles) == 1
+    found = match_titles(raws, EPRINT.get, bulk, single)
+    assert {k: v.id for k, v in found.items()} == {
+        raws[0]: "nova", raws[1]: "zkimg", raws[2]: "sum"}
+    # one batch with the three clean ePrint titles; non-ePrint strings cost nothing
+    assert len(bulk_queries) == 1 and bulk_queries[0].count(" | ") == 2
+    assert "Nova: Recursive Zero Knowledge Arguments from Folding Schemes" in bulk_queries[0]
+    assert singles == [SUMCHECK.title]
+
+
+def test_no_eprint_matches_means_no_requests():
+    calls = []
+    found = match_titles(["2023. Midjourney", "Some paper"], lambda r: None,
+                         lambda q: calls.append(q) or [], lambda t: calls.append(t))
+    assert found == {} and calls == []
 
 
 def test_rejected_batch_is_split():
-    raws = [f"A long paper title about topic number {w}" for w in ("one", "two", "three", "four")]
+    eprint = {f"raw {w}": f"A long paper title about topic number {w}" for w in ("one", "two", "three", "four")}
 
     def bulk(q):
         if " | " in q:
             raise RuntimeError("400 bad query")
         return [Paper(id=q, title=q.strip('"'))]
 
-    found = match_titles(raws, bulk, lambda t: None)
-    assert len(found) == 4
+    assert len(match_titles(list(eprint), eprint.get, bulk, lambda t: None)) == 4
 
 
 def test_single_lookup_rejects_wrong_paper():
-    found = match_titles(["Some reasonably long reference title here"],
+    found = match_titles(["raw"], lambda r: "A Zero Knowledge Sumcheck and its Applications",
                          lambda q: [], lambda t: Paper(id="x", title="Completely unrelated work"))
     assert found == {}
 

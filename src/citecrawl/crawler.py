@@ -195,16 +195,13 @@ def make_ref_fallback(s2, openalex) -> RefFallback:
     return fallback
 
 
-def make_title_matcher(s2, eprint_index=None) -> TitleMatcher:
+def make_title_matcher(s2, eprint_index) -> TitleMatcher:
     from .sources.semantic_scholar import S2Error
     from .title_match import match_titles
 
-    lookup = eprint_index.lookup if eprint_index is not None and len(eprint_index) else None
-
     def matcher(titles: list[str]):
-        return match_titles(titles, s2.bulk_search, s2.search_title,
-                            is_retryable_error=lambda e: isinstance(e, S2Error),
-                            eprint_lookup=lookup)
+        return match_titles(titles, eprint_index.lookup, s2.bulk_search, s2.search_title,
+                            is_retryable_error=lambda e: isinstance(e, S2Error))
     return matcher
 
 

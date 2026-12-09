@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Citation Graph</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.30.4/cytoscape.min.js"></script>
+<style>
+  :root {
+    --bg: #fbfaf8; --panel: #ffffff; --text: #1d1d1f; --muted: #6b6b70; --line: #e4e2dd;
+    --edge: #b9b6ae; --accent: #2f5bd3; --relevant: #3f6fd8; --open: #8d8b85;
+    --hole: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #16171a; --panel: #1e1f23; --text: #ececef; --muted: #9b9ba3; --line: #2e2f35;
+      --edge: #4a4b52; --accent: #8aa8ff; --relevant: #6f95ff; --open: #8d8b85;
+      --hole: #16171a;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
+  #app { display: grid; grid-template-columns: 1fr 380px; height: 100vh; }
+  #cy { position: relative; min-width: 0; }
+  aside { border-left: 1px solid var(--line); background: var(--panel); overflow-y: auto; padding: 16px 18px; }
+  h1 { font-size: 15px; margin: 0 0 2px; }
+  h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 20px 0 8px; }
+  .sub { color: var(--muted); font-size: 12px; }
+  .seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-top: 12px; }
+  .seg button { flex: 1; border: 0; background: transparent; color: var(--text); padding: 7px 4px; font: inherit;
+    font-size: 12px; cursor: pointer; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button.on { background: var(--accent); color: #fff; }
+  ul { list-style: none; padding: 0; margin: 0; }
+  li.row { display: flex; gap: 8px; align-items: baseline; padding: 5px 6px; border-radius: 6px; cursor: pointer; }
+  li.row:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; transform: translateY(1px); }
+  .dot.relevant { background: var(--relevant); }
+  .dot.hub { border: 2px solid var(--relevant); }
+  .dot.open { border: 2px dashed var(--open); }
+  .count { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 22px; text-align: right; flex: none; }
+  .legend-key { display: flex; gap: 14px; flex-wrap: wrap; color: var(--muted); font-size: 12px; margin-top: 10px; }
+  .legend-key span { display: inline-flex; align-items: center; gap: 5px; }
+
+  #detail { display: none; border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-top: 14px;
+    background: var(--bg); position: relative; }
+  #detail.on { display: block; }
+  #detail .close { position: absolute; top: 8px; right: 8px; border: 0; background: transparent; color: var(--muted);
+    font-size: 18px; line-height: 1; cursor: pointer; padding: 4px 6px; border-radius: 6px; }
+  #detail .close:hover { background: var(--line); color: var(--text); }
+  #detail .title { font-weight: 600; font-size: 15px; margin: 0 24px 4px 0; }
+  #detail .meta { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+  #detail .abstract { font-size: 13px; white-space: pre-wrap; }
+  #detail a { color: var(--accent); }
+  #detail .error { color: #c33; font-size: 12px; white-space: pre-wrap; }
+  .pill { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--line);
+    margin: 0 4px 4px 0; }
+
+  #tip { position: fixed; pointer-events: none; max-width: 340px; background: var(--panel); color: var(--text);
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.12);
+    display: none; z-index: 10; }
+  #tip b { display: block; font-size: 13px; margin-bottom: 2px; }
+  #empty { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; color: var(--muted); }
+  @media (max-width: 800px) { #app { grid-template-columns: 1fr; grid-template-rows: 60vh auto; }
+    aside { border-left: 0; border-top: 1px solid var(--line); } }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="cy"><div id="empty">No relevant papers yet: crawl and review first.</div></div>
+  <aside id="side">
+    <h1>Citation graph</h1>
+    <div class="sub" id="summary"></div>
+    <div class="seg" id="tiers">
+      <button>Relevant</button>
+      <button class="on">+ Hubs</button>
+      <button>+ Pending</button>
+    </div>
+    <div class="legend-key">
+      <span><i class="dot relevant"></i>relevant</span>
+      <span><i class="dot hub"></i>hub (not marked relevant)</span>
+      <span><i class="dot open"></i>pending</span>
+      <span>size = cited by relevant papers</span>
+    </div>
+
+    <div id="detail"></div>
+
+    <h2>Most cited by your relevant papers</h2>
+    <ul id="top"></ul>
+  </aside>
+</div>
+<div id="tip"></div>
+
+<script>
+const EMBEDDED_DATA = null; /*__CITECRAWL_DATA__*/
+
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v; else if (k === "style") e.style.cssText = v; else e.setAttribute(k, v);
+  }
+  for (const k of kids) {
+    if (k === null || k === undefined || k === false || k === "") continue;
+    e.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  }
+  return e;
+}
+const authorsShort = a => !a || !a.length ? "Unknown authors" : a.length > 4 ? a.slice(0, 3).join(", ") + ", et al." : a.join(", ");
+const STATUS = { seed: "seed", relevant: "relevant", irrelevant: "marked not relevant",
+                 pending: "pending review", unsure: "LLM unsure", deferred: "deferred" };
+
+async function load() {
+  if (EMBEDDED_DATA) return EMBEDDED_DATA;
+  const r = await fetch("api/graph");
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+load().then(render).catch(e => {
+  document.getElementById("empty").textContent = "Couldn't load the graph: " + e.message;
+  document.getElementById("empty").style.display = "flex";
+});
+
+function render(data) {
+  const core = data.nodes.filter(n => n.tier === "core");
+  const maxCited = Math.max(1, ...data.nodes.map(n => n.cited_by_relevant));
+  document.getElementById("summary").textContent =
+    `${core.length} relevant · ${data.nodes.filter(n => n.tier === "hub").length} hubs (not marked relevant, cited by ≥${data.hub_min} relevant papers)`;
+  if (!core.length) { document.getElementById("empty").style.display = "flex"; return; }
+
+  const cy = cytoscape({
+    container: document.getElementById("cy"),
+    elements: [
+      ...data.nodes.map(n => ({ data: { ...n, size: 12 + 34 * Math.sqrt(n.cited_by_relevant / maxCited) } })),
+      ...data.edges.map(e => ({ data: { id: e.source + "|" + e.target, ...e } })),
+    ],
+    style: [
+      { selector: "node", style: {
+          "width": "data(size)", "height": "data(size)", "background-color": css("--relevant"),
+          "border-width": 0, "label": "", "transition-property": "opacity", "transition-duration": "120ms" } },
+      { selector: 'node[status = "seed"]', style: { "border-width": 3, "border-color": css("--text") } },
+      { selector: 'node[tier = "hub"]', style: {
+          "background-color": css("--hole"), "border-width": 3, "border-color": css("--relevant") } },
+      { selector: 'node[tier = "open"]', style: {
+          "background-color": css("--hole"), "border-width": 2, "border-style": "dashed", "border-color": css("--open") } },
+      { selector: "edge", style: {
+          "width": 1, "line-color": css("--edge"), "opacity": 0.45, "curve-style": "haystack" } },
+      { selector: ".faded", style: { "opacity": 0.08 } },
+      { selector: "edge.hl", style: { "opacity": 0.9, "width": 1.6, "line-color": css("--accent") } },
+      { selector: "node:selected", style: { "border-width": 4, "border-color": css("--accent") } },
+      { selector: ".hidden", style: { "display": "none" } },
+    ],
+    minZoom: 0.15, maxZoom: 4, wheelSensitivity: 0.25,
+  });
+  cy.layout({ name: "preset", positions: n => ({ x: n.data("x"), y: n.data("y") }), fit: false }).run();
+
+  // ---- which tiers are shown (positions don't change)
+  const tierOrder = ["core", "hub", "open"];
+  let tierLevel = 1;
+  function applyTiers(refit = true) {
+    const allowed = new Set(tierOrder.slice(0, tierLevel + 1));
+    cy.nodes().forEach(n => n.toggleClass("hidden", !allowed.has(n.data("tier"))));
+    document.querySelectorAll("#tiers button").forEach((b, i) => b.classList.toggle("on", i === tierLevel));
+    if (refit) cy.fit(cy.elements(":visible"), 30);
+  }
+  document.querySelectorAll("#tiers button").forEach((b, i) => b.onclick = () => { tierLevel = i; applyTiers(); });
+
+  // ---- highlighting
+  const selected = () => cy.$("node:selected");
+  function clearHighlight() { cy.elements().removeClass("faded hl"); }
+  function focusNode(node) {
+    cy.elements().addClass("faded");
+    const edges = node.connectedEdges();
+    edges.removeClass("faded").addClass("hl");
+    edges.connectedNodes().removeClass("faded");
+    node.removeClass("faded");
+  }
+
+  // ---- hover tooltip
+  const tip = document.getElementById("tip");
+  cy.on("mouseover", "node", e => {
+    const d = e.target.data();
+    tip.replaceChildren(el("b", {}, d.title), authorsShort(d.authors), d.year ? ` · ${d.year}` : "");
+    tip.style.display = "block";
+    if (selected().empty()) focusNode(e.target);
+  });
+  cy.on("mouseout", "node", () => {
+    tip.style.display = "none";
+    if (selected().empty()) clearHighlight();
+  });
+  cy.on("mousemove", e => {
+    if (!e.originalEvent) return;
+    tip.style.left = Math.min(e.originalEvent.clientX + 14, window.innerWidth - 360) + "px";
+    tip.style.top = (e.originalEvent.clientY + 14) + "px";
+  });
+
+  // ---- click: detail pane (top of the sidebar)
+  const detail = document.getElementById("detail");
+  const side = document.getElementById("side");
+  function closeDetail() {
+    detail.classList.remove("on");
+    detail.replaceChildren();
+    cy.$(":selected").unselect();
+    clearHighlight();
+  }
+  function showDetail(d) {
+    const node = cy.getElementById(d.id);
+    const neighbours = node.neighborhood("node")
+      .filter(n => n.data("tier") === "core").map(n => n.data())
+      .sort((a, b) => b.cited_by_relevant - a.cited_by_relevant);
+    const close = el("button", { class: "close", title: "Close", "aria-label": "Close" }, "×");
+    close.onclick = closeDetail;
+    detail.replaceChildren(
+      close,
+      el("div", { class: "title" }, d.title),
+      el("div", { class: "meta" }, (d.authors || []).join(", ") || "Unknown authors", el("br"),
+         [d.venue, d.year].filter(Boolean).join(" · ")),
+      el("div", {},
+        el("span", { class: "pill" }, STATUS[d.status] || d.status),
+        el("span", { class: "pill" }, `cited by ${d.cited_by_relevant} relevant`),
+        d.citation_count != null ? el("span", { class: "pill" }, `${Number(d.citation_count).toLocaleString()} citations overall`) : null),
+      el("p", { class: "abstract" }, d.abstract || "No abstract available."),
+      d.url ? el("p", {}, el("a", { href: d.url, target: "_blank", rel: "noopener" }, "Open paper ↗")) : null,
+      neighbours.length ? el("h2", {}, `Linked relevant papers (${neighbours.length})`) : null,
+      el("ul", {}, ...neighbours.slice(0, 25).map(n => {
+        const li = el("li", { class: "row" }, `${n.title}${n.year ? " (" + n.year + ")" : ""}`);
+        li.onclick = () => select(n.id);
+        return li;
+      })),
+    );
+    detail.classList.add("on");
+    side.scrollTop = 0;
+  }
+  function select(id) {
+    try {
+      const node = cy.getElementById(id);
+      if (node.empty()) return;
+      if (node.hasClass("hidden")) { tierLevel = tierOrder.indexOf(node.data("tier")); applyTiers(false); }
+      cy.$(":selected").unselect();
+      node.select();
+      clearHighlight();
+      focusNode(node);
+      showDetail(node.data());
+      cy.animate({ center: { eles: node } }, { duration: 250 });
+    } catch (err) {
+      detail.replaceChildren(el("div", { class: "error" }, "Couldn't show this paper: " + (err && err.stack || err)));
+      detail.classList.add("on");
+      side.scrollTop = 0;
+    }
+  }
+  cy.on("tap", "node", e => select(e.target.id()));
+  cy.on("tap", e => { if (e.target === cy) closeDetail(); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape") closeDetail(); });
+
+  // ---- ranked list
+  const ranked = [...data.nodes]
+    .sort((a, b) => b.cited_by_relevant - a.cited_by_relevant || (b.citation_count || 0) - (a.citation_count || 0))
+    .slice(0, 20);
+  document.getElementById("top").replaceChildren(...ranked.map(n => {
+    const li = el("li", { class: "row" },
+      el("i", { class: "dot " + (n.tier === "core" ? "relevant" : n.tier) }),
+      el("span", { class: "count" }, String(n.cited_by_relevant)),
+      el("span", {}, n.title));
+    li.title = STATUS[n.status] || n.status;
+    li.onclick = () => select(n.id);
+    return li;
+  }));
+
+  applyTiers();
+  window.__citecrawl = { cy, select };  // handle for automated checks
+}
+</script>
+</body>
+</html>

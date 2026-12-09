@@ -1,6 +1,7 @@
 """Command-line entry point."""
 from __future__ import annotations
 
+import json
 import os
 import time
 from pathlib import Path
@@ -251,7 +252,7 @@ def _print_status(conn, path: Path | None = None):
         "irrelevant": "marked not relevant (by you or the LLM)",
         "unsure": "LLM unsure; waiting for your review",
         "deferred": "cut by --max-citations (not queued)",
-        "duplicate": "same DOI/arXiv id as a decided paper (hidden)",
+        "duplicate": "merged into another record of the same paper (hidden)",
     }
     shown = [s for s in db.STATUSES if c[s] or s in ("seed", "pending", "relevant", "irrelevant")]
     for i, s in enumerate(shown):
@@ -613,6 +614,63 @@ def auto(model: Annotated[Optional[str], typer.Option(help="LiteLLM model string
         finish("stopped on an error", "LLM error; see the terminal.", 2)
 
 
+def _paper_lines(r, number: int, suggested: bool) -> str:
+    from rich.markup import escape
+    authors = json.loads(r["authors_json"]) if r["authors_json"] else []
+    authors_s = escape(", ".join(authors[:4]) + (", et al." if len(authors) > 4 else "")) or "Unknown authors"
+    where = escape(" · ".join(str(x) for x in (r["venue"], r["year"],
+                                                f"doi {r['doi']}" if r["doi"] else None,
+                                                f"{r['citation_count']} citations" if r["citation_count"] is not None else None)
+                               if x))
+    tag = "   [green]← suggested[/green]" if suggested else ""
+    return (f"[b]{number}[/b]  [dim]\\[{r['id'][:8]}][/dim] {r['status']:<10} "
+            f"[b]{escape(r['title'] or '(untitled)')}[/b]{tag}\n"
+            f"   {authors_s}\n   {where}")
+
+
+@app.command()
+def duplicates(include_irrelevant: Annotated[bool, typer.Option("--include-irrelevant", help="Also check papers marked irrelevant.")] = False,
+               db_path: DbOpt = DEFAULT_DB):
+    """Go through suspected duplicate papers and merge the ones that are the same work.
+
+    Checks seed, relevant, pending and unsure papers; --include-irrelevant adds the rest."""
+    conn = open_db(db_path)
+    pairs = dedup.find_suspects(conn, include_irrelevant)
+    if not pairs:
+        console.print("No suspected duplicates"
+                      + ("." if include_irrelevant else " (among seed, relevant, pending and unsure papers; "
+                         "--include-irrelevant checks irrelevant ones too)."))
+        return
+    console.print(f"{len(pairs)} suspected duplicate pair(s). Merging keeps one of the two records and folds "
+                  "the other into it: the kept paper gets both versions' citations and the stronger verdict. "
+                  "Merges can't be undone.\n")
+    merged = 0
+    for i, (a, b) in enumerate(pairs, 1):
+        a, b = db.get_paper(conn, db.canonical(conn, a["id"])), db.get_paper(conn, db.canonical(conn, b["id"]))
+        if a["id"] == b["id"]:
+            continue  # already merged earlier in this session
+        first, second = dedup.preferred(a, b)  # suggested record is number 1
+        console.rule(f"{i}/{len(pairs)}")
+        console.print(_paper_lines(first, 1, True) + "\n\n" + _paper_lines(second, 2, False))
+        choice = ""
+        while choice not in ("1", "2", "n", "l", "q"):
+            choice = typer.prompt("\nSame paper? Keep [1] / keep [2] / [n] not the same paper / "
+                                  "[l] decide later / [q] quit  (Enter = 1)", default="1",
+                                  show_default=False).strip().lower()[:1]
+        if choice == "q":
+            break
+        if choice == "l":
+            continue
+        if choice == "n":
+            db.mark_not_duplicates(conn, first["id"], second["id"])
+            continue
+        keep, dup = (first, second) if choice == "1" else (second, first)
+        kept = db.merge(conn, keep["id"], dup["id"])
+        merged += 1
+        console.print(f"[green]Merged.[/green] Kept {choice}, now {db.get_state(conn, kept)['status']}.")
+    console.print(f"\nMerged {merged} pair(s).")
+
+
 @app.command()
 def relabel(paper: Annotated[str, typer.Argument(help="S2 id, DOI, arXiv id, or part of the title.")],
             label: Annotated[str, typer.Argument(help="relevant, irrelevant, or review (send it back to your review queue)")],
@@ -721,6 +779,33 @@ def sql(query: Annotated[Optional[str], typer.Argument(help="SQL to run (read-on
             t.add_row(*("" if v is None else str(v) for v in r))
         console.print(t)
         console.print(f"[dim]{len(rows)} row{'s' if len(rows) != 1 else ''}[/dim]")
+
+
+@app.command()
+def graph(output: Annotated[Optional[Path], typer.Option("--output", "-o", help="Write a standalone HTML file instead of starting the local server (for sharing).")] = None,
+          hub_min: Annotated[int, typer.Option(help="Show non-relevant papers cited by at least this many relevant papers as hubs.")] = 3,
+          port: Annotated[int, typer.Option(help="Port for the local server (default: any free port).")] = 0,
+          open_browser: Annotated[bool, typer.Option("--open/--no-open", help="Open the page in your browser.")] = True,
+          db_path: DbOpt = DEFAULT_DB):
+    """Explore the citation graph in your browser: important papers and clusters of related work."""
+    from .web import server
+    conn = open_db(db_path)
+    if output:
+        output.write_text(server.standalone_graph_html(conn, hub_min), encoding="utf-8")
+        console.print(f"Wrote [b]{output}[/b]. It opens in any browser (it loads Cytoscape.js from cdnjs).")
+        if open_browser:
+            import webbrowser
+            webbrowser.open(output.resolve().as_uri())
+        return
+    conn.close()
+
+    def ready(url):
+        console.print(f"Graph explorer at [b]{url}[/b] (only reachable from this computer). "
+                      "Refresh the page to pick up new verdicts. Ctrl-C to stop.")
+    try:
+        server.serve(db_path, hub_min, port, open_browser, on_ready=ready)
+    except KeyboardInterrupt:
+        console.print("\nStopped.")
 
 
 def main():

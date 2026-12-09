@@ -36,6 +36,31 @@ CREATE TABLE IF NOT EXISTS edges (
 );
 CREATE INDEX IF NOT EXISTS edges_cited ON edges(cited_id);
 
+-- Merges: dup_id is the same work as keep_id (chains are always flattened).
+-- `edges` stays exactly as the APIs returned it; `canon_edges` is the same graph
+-- with every id replaced by its merged-into id, and is what all counting reads.
+CREATE TABLE IF NOT EXISTS merges (
+    dup_id TEXT PRIMARY KEY,
+    keep_id TEXT NOT NULL,
+    reason TEXT,                   -- 'confirmed' (same DOI/arXiv id) or 'human'
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS merges_keep ON merges(keep_id);
+
+CREATE TABLE IF NOT EXISTS canon_edges (
+    citing_id TEXT NOT NULL,
+    cited_id TEXT NOT NULL,
+    PRIMARY KEY (citing_id, cited_id)
+);
+CREATE INDEX IF NOT EXISTS canon_edges_cited ON canon_edges(cited_id);
+
+-- Pairs the user said are NOT duplicates (a < b), so `duplicates` won't ask again.
+CREATE TABLE IF NOT EXISTS not_duplicates (
+    a TEXT NOT NULL,
+    b TEXT NOT NULL,
+    PRIMARY KEY (a, b)
+);
+
 CREATE TABLE IF NOT EXISTS judgments (
     paper_id TEXT NOT NULL,
     judge TEXT NOT NULL,
@@ -107,9 +132,9 @@ FROM papers p
 JOIN paper_state s ON s.paper_id = p.id
 LEFT JOIN (
     SELECT x.id, COUNT(*) AS n
-    FROM (SELECT citing_id AS id, cited_id AS other FROM edges
+    FROM (SELECT citing_id AS id, cited_id AS other FROM canon_edges
           UNION ALL
-          SELECT cited_id AS id, citing_id AS other FROM edges) x
+          SELECT cited_id AS id, citing_id AS other FROM canon_edges) x
     JOIN paper_state r ON r.paper_id = x.other AND r.status IN ('seed', 'relevant')
     GROUP BY x.id
 ) l ON l.id = p.id;
@@ -134,6 +159,10 @@ def connect(path: str | Path) -> sqlite3.Connection:
         _migrate(conn)
         conn.executescript(SCHEMA)
         conn.executescript(VIEWS)
+        conn.execute("""INSERT OR IGNORE INTO merges (dup_id, keep_id, reason, created_at)
+                        SELECT paper_id, duplicate_of, 'confirmed', ? FROM paper_state
+                        WHERE status = 'duplicate' AND duplicate_of IS NOT NULL""", (now(),))
+        rebuild_canon_edges(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_HASH}")
         conn.commit()
     return conn
@@ -203,6 +232,105 @@ def add_edge(conn: sqlite3.Connection, citing_id: str, cited_id: str) -> None:
     conn.execute(
         "INSERT OR IGNORE INTO edges (citing_id, cited_id) VALUES (?, ?)", (citing_id, cited_id)
     )
+    a, b = canonical(conn, citing_id), canonical(conn, cited_id)
+    if a != b:
+        conn.execute("INSERT OR IGNORE INTO canon_edges (citing_id, cited_id) VALUES (?, ?)", (a, b))
+
+
+def canonical(conn, paper_id: str) -> str:
+    """The id a paper was merged into, or the paper itself."""
+    row = conn.execute("SELECT keep_id FROM merges WHERE dup_id = ?", (paper_id,)).fetchone()
+    return row[0] if row else paper_id
+
+
+def rebuild_canon_edges(conn) -> None:
+    conn.execute("DELETE FROM canon_edges")
+    conn.execute("""
+        INSERT OR IGNORE INTO canon_edges (citing_id, cited_id)
+        SELECT COALESCE(m1.keep_id, e.citing_id), COALESCE(m2.keep_id, e.cited_id)
+        FROM edges e
+        LEFT JOIN merges m1 ON m1.dup_id = e.citing_id
+        LEFT JOIN merges m2 ON m2.dup_id = e.cited_id
+        WHERE COALESCE(m1.keep_id, e.citing_id) != COALESCE(m2.keep_id, e.cited_id)
+    """)
+
+
+# Verdict strength for merges: seed > relevant > unsure > irrelevant > pending > deferred,
+# and a paper with a human verdict beats one judged only by an LLM.
+STRENGTH = {"seed": 5, "relevant": 4, "unsure": 3, "irrelevant": 2, "pending": 1, "deferred": 0, "duplicate": -1}
+
+
+def _verdict_key(conn, paper_id: str) -> tuple:
+    status = get_state(conn, paper_id)["status"]
+    human = conn.execute("SELECT 1 FROM judgments WHERE paper_id = ? AND judge = 'human' LIMIT 1",
+                         (paper_id,)).fetchone() is not None
+    return (status == "seed", human, STRENGTH.get(status, 0))
+
+
+MERGE_FILL = ("doi", "arxiv_id", "dblp_key", "abstract", "venue", "year", "authors_json", "url")
+
+
+def merge(conn, keep_id: str, dup_id: str, reason: str = "human") -> str:
+    """Record that dup_id is the same work as keep_id. Returns the id kept.
+
+    - dup becomes status 'duplicate' (hidden), anything merged into dup follows it
+    - keep's empty metadata fields are filled from dup; citation_count takes the max
+    - the stronger verdict of the two ends up on keep (see STRENGTH)
+    - canon_edges is rebuilt, so dup's citation links count as keep's
+    """
+    keep_id, dup_id = canonical(conn, keep_id), canonical(conn, dup_id)
+    if keep_id == dup_id:
+        return keep_id
+    if _verdict_key(conn, dup_id) > _verdict_key(conn, keep_id):
+        dup_state = get_state(conn, dup_id)
+        if dup_state["status"] == "seed":
+            set_status(conn, keep_id, "seed")
+            conn.execute("UPDATE paper_state SET depth = 0 WHERE paper_id = ?", (keep_id,))
+        else:
+            j = conn.execute(
+                "SELECT judge, label, reason FROM judgments WHERE paper_id = ? "
+                "ORDER BY (judge = 'human') DESC, rowid DESC LIMIT 1", (dup_id,)).fetchone()
+            if j is not None:
+                conn.execute(
+                    "INSERT INTO judgments (paper_id, judge, label, reason, created_at) VALUES (?,?,?,?,?)",
+                    (keep_id, j["judge"], j["label"], f"(merged from {dup_id}) {j['reason'] or ''}".strip(), now()))
+                set_status(conn, keep_id, resolve_status(conn, keep_id))
+            else:
+                set_status(conn, keep_id, dup_state["status"])
+    for col in MERGE_FILL:
+        conn.execute(f"UPDATE papers SET {col} = COALESCE({col}, (SELECT {col} FROM papers WHERE id = ?)) "
+                     "WHERE id = ?", (dup_id, keep_id))
+    conn.execute("UPDATE papers SET citation_count = MAX(COALESCE(citation_count, 0), "
+                 "COALESCE((SELECT citation_count FROM papers WHERE id = ?), 0)) WHERE id = ?", (dup_id, keep_id))
+    conn.execute("UPDATE paper_state SET depth = MIN(depth, (SELECT depth FROM paper_state WHERE paper_id = ?)) "
+                 "WHERE paper_id = ?", (dup_id, keep_id))
+
+    conn.execute("UPDATE merges SET keep_id = ? WHERE keep_id = ?", (keep_id, dup_id))
+    conn.execute("INSERT OR REPLACE INTO merges (dup_id, keep_id, reason, created_at) VALUES (?,?,?,?)",
+                 (dup_id, keep_id, reason, now()))
+    conn.execute("UPDATE paper_state SET status = 'duplicate', duplicate_of = ?, possible_duplicate_of = NULL "
+                 "WHERE paper_id = ?", (keep_id, dup_id))
+    conn.execute("UPDATE paper_state SET duplicate_of = ? WHERE duplicate_of = ?", (keep_id, dup_id))
+    conn.execute("UPDATE paper_state SET possible_duplicate_of = ? WHERE possible_duplicate_of = ?", (keep_id, dup_id))
+    conn.execute("UPDATE paper_state SET possible_duplicate_of = NULL WHERE paper_id = ? AND possible_duplicate_of = ?",
+                 (keep_id, keep_id))
+    rebuild_canon_edges(conn)
+    conn.commit()
+    return keep_id
+
+
+def mark_not_duplicates(conn, a: str, b: str) -> None:
+    a, b = sorted((a, b))
+    conn.execute("INSERT OR IGNORE INTO not_duplicates (a, b) VALUES (?, ?)", (a, b))
+    conn.execute("UPDATE paper_state SET possible_duplicate_of = NULL WHERE "
+                 "(paper_id = ? AND possible_duplicate_of = ?) OR (paper_id = ? AND possible_duplicate_of = ?)",
+                 (a, b, b, a))
+    conn.commit()
+
+
+def is_not_duplicate(conn, a: str, b: str) -> bool:
+    a, b = sorted((a, b))
+    return conn.execute("SELECT 1 FROM not_duplicates WHERE a = ? AND b = ?", (a, b)).fetchone() is not None
 
 
 # ---------------------------------------------------------------- state
@@ -353,7 +481,7 @@ def latest_llm_judgment(conn, paper_id: str) -> sqlite3.Row | None:
 # ---------------------------------------------------------------- review queue
 
 RELEVANT_LINKS_SQL = """
-    (SELECT COUNT(*) FROM edges e JOIN paper_state rs
+    (SELECT COUNT(*) FROM canon_edges e JOIN paper_state rs
         ON rs.paper_id = CASE WHEN e.citing_id = {col} THEN e.cited_id ELSE e.citing_id END
      WHERE (e.citing_id = {col} OR e.cited_id = {col})
        AND rs.status IN ('seed','relevant'))
@@ -392,11 +520,11 @@ def found_via(conn, paper_id: str) -> list[tuple[str, str]]:
     direction is 'cites' (this paper cites it) or 'cited_by'."""
     rows = conn.execute(
         """
-        SELECT 'cites' AS dir, p.title FROM edges e
+        SELECT 'cites' AS dir, p.title FROM canon_edges e
           JOIN paper_state s ON s.paper_id = e.cited_id JOIN papers p ON p.id = e.cited_id
          WHERE e.citing_id = ? AND s.status IN ('seed','relevant')
         UNION ALL
-        SELECT 'cited_by' AS dir, p.title FROM edges e
+        SELECT 'cited_by' AS dir, p.title FROM canon_edges e
           JOIN paper_state s ON s.paper_id = e.citing_id JOIN papers p ON p.id = e.citing_id
          WHERE e.cited_id = ? AND s.status IN ('seed','relevant')
         """,

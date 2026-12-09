@@ -8,18 +8,20 @@
 <style>
   :root {
     --bg: #fbfaf8; --panel: #ffffff; --text: #1d1d1f; --muted: #6b6b70; --line: #e4e2dd;
-    --edge: #b9b6ae; --accent: #2f5bd3; --hub-fill: #ffffff;
+    --edge: #b9b6ae; --accent: #2f5bd3; --relevant: #3f6fd8; --hub: #d9822b; --open: #8d8b85;
+    --hole: #ffffff;
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
       --bg: #16171a; --panel: #1e1f23; --text: #ececef; --muted: #9b9ba3; --line: #2e2f35;
-      --edge: #4a4b52; --accent: #8aa8ff; --hub-fill: #16171a;
+      --edge: #4a4b52; --accent: #8aa8ff; --relevant: #6f95ff; --hub: #f0a050; --open: #8d8b85;
+      --hole: #16171a;
     }
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
     font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
-  #app { display: grid; grid-template-columns: 1fr 360px; height: 100vh; }
+  #app { display: grid; grid-template-columns: 1fr 380px; height: 100vh; }
   #cy { position: relative; min-width: 0; }
   aside { border-left: 1px solid var(--line); background: var(--panel); overflow-y: auto; padding: 16px 18px; }
   h1 { font-size: 15px; margin: 0 0 2px; }
@@ -32,24 +34,33 @@
   .seg button.on { background: var(--accent); color: #fff; }
   ul { list-style: none; padding: 0; margin: 0; }
   li.row { display: flex; gap: 8px; align-items: baseline; padding: 5px 6px; border-radius: 6px; cursor: pointer; }
-  li.row:hover, li.row.on { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  li.row:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
   .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; transform: translateY(1px); }
-  .dot.hollow { background: transparent !important; border: 2px solid; }
+  .dot.relevant { background: var(--relevant); }
+  .dot.hub { border: 2px solid var(--hub); }
+  .dot.open { border: 2px dashed var(--open); }
   .count { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 22px; text-align: right; flex: none; }
-  .t { overflow: hidden; text-overflow: ellipsis; }
-  .words { color: var(--muted); font-size: 12px; }
-  #detail .title { font-weight: 600; font-size: 15px; margin-bottom: 4px; }
+  .legend-key { display: flex; gap: 14px; flex-wrap: wrap; color: var(--muted); font-size: 12px; margin-top: 10px; }
+  .legend-key span { display: inline-flex; align-items: center; gap: 5px; }
+
+  #detail { display: none; border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-top: 14px;
+    background: var(--bg); position: relative; }
+  #detail.on { display: block; }
+  #detail .close { position: absolute; top: 8px; right: 8px; border: 0; background: transparent; color: var(--muted);
+    font-size: 18px; line-height: 1; cursor: pointer; padding: 4px 6px; border-radius: 6px; }
+  #detail .close:hover { background: var(--line); color: var(--text); }
+  #detail .title { font-weight: 600; font-size: 15px; margin: 0 24px 4px 0; }
   #detail .meta { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
   #detail .abstract { font-size: 13px; white-space: pre-wrap; }
   #detail a { color: var(--accent); }
+  #detail .error { color: #c33; font-size: 12px; white-space: pre-wrap; }
   .pill { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--line);
-    margin-right: 4px; }
+    margin: 0 4px 4px 0; }
+
   #tip { position: fixed; pointer-events: none; max-width: 340px; background: var(--panel); color: var(--text);
     border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.12);
     display: none; z-index: 10; }
   #tip b { display: block; font-size: 13px; margin-bottom: 2px; }
-  .legend-key { display: flex; gap: 14px; flex-wrap: wrap; color: var(--muted); font-size: 12px; margin-top: 6px; }
-  .legend-key span { display: inline-flex; align-items: center; gap: 5px; }
   #empty { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; color: var(--muted); }
   @media (max-width: 800px) { #app { grid-template-columns: 1fr; grid-template-rows: 60vh auto; }
     aside { border-left: 0; border-top: 1px solid var(--line); } }
@@ -58,28 +69,25 @@
 <body>
 <div id="app">
   <div id="cy"><div id="empty">No relevant papers yet: crawl and review first.</div></div>
-  <aside>
+  <aside id="side">
     <h1>Citation graph</h1>
     <div class="sub" id="summary"></div>
     <div class="seg" id="tiers">
-      <button data-tier="core">Relevant</button>
-      <button data-tier="hub" class="on">+ Hubs</button>
-      <button data-tier="open">+ Pending</button>
+      <button>Relevant</button>
+      <button class="on">+ Hubs</button>
+      <button>+ Pending</button>
     </div>
     <div class="legend-key">
-      <span><i class="dot" style="background:var(--muted)"></i>relevant</span>
-      <span><i class="dot hollow" style="border-color:var(--muted)"></i>hub (not marked relevant)</span>
+      <span><i class="dot relevant"></i>relevant</span>
+      <span><i class="dot hub"></i>hub (not marked relevant)</span>
+      <span><i class="dot open"></i>pending</span>
       <span>size = cited by relevant papers</span>
     </div>
 
-    <h2>Clusters</h2>
-    <ul id="clusters"></ul>
+    <div id="detail"></div>
 
     <h2>Most cited by your relevant papers</h2>
     <ul id="top"></ul>
-
-    <h2>Paper</h2>
-    <div id="detail" class="sub">Click a paper to see its details.</div>
   </aside>
 </div>
 <div id="tip"></div>
@@ -87,10 +95,6 @@
 <script>
 const EMBEDDED_DATA = null; /*__CITECRAWL_DATA__*/
 
-const PALETTE = ["#4e79a7", "#f28e2b", "#59a14f", "#e15759", "#b07aa1", "#76b7b2",
-                 "#edc948", "#ff9da7", "#9c755f", "#86bcb6", "#d37295", "#8cd17d"];
-const OTHER = "#a5a39c";
-const color = c => (c >= 0 && c < PALETTE.length) ? PALETTE[c] : OTHER;
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 function el(tag, attrs = {}, ...kids) {
@@ -98,10 +102,15 @@ function el(tag, attrs = {}, ...kids) {
   for (const [k, v] of Object.entries(attrs)) {
     if (k === "class") e.className = v; else if (k === "style") e.style.cssText = v; else e.setAttribute(k, v);
   }
-  for (const k of kids) e.append(k instanceof Node ? k : document.createTextNode(k ?? ""));
+  for (const k of kids) {
+    if (k === null || k === undefined || k === false || k === "") continue;
+    e.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  }
   return e;
 }
 const authorsShort = a => !a || !a.length ? "Unknown authors" : a.length > 4 ? a.slice(0, 3).join(", ") + ", et al." : a.join(", ");
+const STATUS = { seed: "seed", relevant: "relevant", irrelevant: "marked not relevant",
+                 pending: "pending review", unsure: "LLM unsure", deferred: "deferred" };
 
 async function load() {
   if (EMBEDDED_DATA) return EMBEDDED_DATA;
@@ -116,29 +125,27 @@ load().then(render).catch(e => {
 });
 
 function render(data) {
-  const byId = Object.fromEntries(data.nodes.map(n => [n.id, n]));
   const core = data.nodes.filter(n => n.tier === "core");
   const maxCited = Math.max(1, ...data.nodes.map(n => n.cited_by_relevant));
   document.getElementById("summary").textContent =
-    `${core.length} relevant · ${data.nodes.filter(n => n.tier === "hub").length} hubs (cited by ≥${data.hub_min} relevant) · ${data.clusters.length} clusters`;
+    `${core.length} relevant · ${data.nodes.filter(n => n.tier === "hub").length} hubs (not marked relevant, cited by ≥${data.hub_min} relevant papers)`;
   if (!core.length) { document.getElementById("empty").style.display = "flex"; return; }
 
   const cy = cytoscape({
     container: document.getElementById("cy"),
     elements: [
-      ...data.nodes.map(n => ({ data: { ...n, color: color(n.cluster),
-        size: 12 + 34 * Math.sqrt(n.cited_by_relevant / maxCited) } })),
+      ...data.nodes.map(n => ({ data: { ...n, size: 12 + 34 * Math.sqrt(n.cited_by_relevant / maxCited) } })),
       ...data.edges.map(e => ({ data: { id: e.source + "|" + e.target, ...e } })),
     ],
     style: [
       { selector: "node", style: {
-          "width": "data(size)", "height": "data(size)", "background-color": "data(color)",
+          "width": "data(size)", "height": "data(size)", "background-color": css("--relevant"),
           "border-width": 0, "label": "", "transition-property": "opacity", "transition-duration": "120ms" } },
       { selector: 'node[status = "seed"]', style: { "border-width": 3, "border-color": css("--text") } },
       { selector: 'node[tier = "hub"]', style: {
-          "background-color": css("--hub-fill"), "border-width": 3, "border-color": "data(color)" } },
+          "background-color": css("--hole"), "border-width": 3, "border-color": css("--hub") } },
       { selector: 'node[tier = "open"]', style: {
-          "background-color": css("--hub-fill"), "border-width": 2, "border-style": "dashed", "border-color": "data(color)" } },
+          "background-color": css("--hole"), "border-width": 2, "border-style": "dashed", "border-color": css("--open") } },
       { selector: "edge", style: {
           "width": 1, "line-color": css("--edge"), "opacity": 0.45, "curve-style": "haystack" } },
       { selector: ".faded", style: { "opacity": 0.08 } },
@@ -148,47 +155,28 @@ function render(data) {
     ],
     minZoom: 0.15, maxZoom: 4, wheelSensitivity: 0.25,
   });
+  cy.layout({ name: "preset", positions: n => ({ x: n.data("x"), y: n.data("y") }), fit: false }).run();
 
-  // ---- layout: positions are computed server-side (deterministic, cluster-aware)
-  function runLayout() {
-    cy.layout({ name: "preset", positions: n => ({ x: n.data("x"), y: n.data("y") }), fit: false }).run();
-  }
-
-  // ---- which tiers are shown
+  // ---- which tiers are shown (positions don't change)
   const tierOrder = ["core", "hub", "open"];
   let tierLevel = 1;
-  function applyTiers() {
+  function applyTiers(refit = true) {
     const allowed = new Set(tierOrder.slice(0, tierLevel + 1));
     cy.nodes().forEach(n => n.toggleClass("hidden", !allowed.has(n.data("tier"))));
     document.querySelectorAll("#tiers button").forEach((b, i) => b.classList.toggle("on", i === tierLevel));
-    runLayout();
-    cy.fit(cy.elements(":visible"), 30);
+    if (refit) cy.fit(cy.elements(":visible"), 30);
   }
   document.querySelectorAll("#tiers button").forEach((b, i) => b.onclick = () => { tierLevel = i; applyTiers(); });
 
   // ---- highlighting
-  let clusterFocus = null;
-  function clearHighlight() {
-    cy.elements().removeClass("faded hl");
-    clusterFocus = null;
-    document.querySelectorAll("#clusters li").forEach(li => li.classList.remove("on"));
-  }
-  const real = eles => eles;
+  const selected = () => cy.$("node:selected");
+  function clearHighlight() { cy.elements().removeClass("faded hl"); }
   function focusNode(node) {
     cy.elements().addClass("faded");
-    const edges = real(node.connectedEdges());
+    const edges = node.connectedEdges();
     edges.removeClass("faded").addClass("hl");
     edges.connectedNodes().removeClass("faded");
     node.removeClass("faded");
-  }
-  function focusCluster(cid) {
-    clearHighlight();
-    clusterFocus = cid;
-    cy.elements().addClass("faded");
-    const members = cy.nodes().filter(n => n.data("cluster") === cid);
-    members.removeClass("faded");
-    members.edgesWith(members).removeClass("faded");
-    document.querySelectorAll("#clusters li").forEach(li => li.classList.toggle("on", +li.dataset.cid === cid));
   }
 
   // ---- hover tooltip
@@ -197,89 +185,92 @@ function render(data) {
     const d = e.target.data();
     tip.replaceChildren(el("b", {}, d.title), authorsShort(d.authors), d.year ? ` · ${d.year}` : "");
     tip.style.display = "block";
-    if (!clusterFocus && cy.$("node:selected").empty()) { focusNode(e.target); }
+    if (selected().empty()) focusNode(e.target);
   });
   cy.on("mouseout", "node", () => {
     tip.style.display = "none";
-    if (clusterFocus === null && cy.$("node:selected").empty()) clearHighlight();
+    if (selected().empty()) clearHighlight();
   });
   cy.on("mousemove", e => {
-    const { x, y } = e.originalEvent ? { x: e.originalEvent.clientX, y: e.originalEvent.clientY } : { x: 0, y: 0 };
-    tip.style.left = Math.min(x + 14, window.innerWidth - 360) + "px";
-    tip.style.top = (y + 14) + "px";
+    if (!e.originalEvent) return;
+    tip.style.left = Math.min(e.originalEvent.clientX + 14, window.innerWidth - 360) + "px";
+    tip.style.top = (e.originalEvent.clientY + 14) + "px";
   });
 
-  // ---- click: detail pane
+  // ---- click: detail pane (top of the sidebar)
   const detail = document.getElementById("detail");
+  const side = document.getElementById("side");
+  function closeDetail() {
+    detail.classList.remove("on");
+    detail.replaceChildren();
+    cy.$(":selected").unselect();
+    clearHighlight();
+  }
   function showDetail(d) {
-    const status = { seed: "seed", relevant: "relevant", irrelevant: "marked not relevant",
-                     pending: "pending review", unsure: "LLM unsure", deferred: "deferred" }[d.status] || d.status;
-    const cl = data.clusters.find(c => c.id === d.cluster);
-    const neighbours = real(cy.getElementById(d.id).connectedEdges()).connectedNodes()
-      .filter(n => n.id() !== d.id && n.data("tier") === "core").map(n => n.data())
+    const node = cy.getElementById(d.id);
+    const neighbours = node.neighborhood("node")
+      .filter(n => n.data("tier") === "core").map(n => n.data())
       .sort((a, b) => b.cited_by_relevant - a.cited_by_relevant);
-    detail.className = "";
+    const close = el("button", { class: "close", title: "Close", "aria-label": "Close" }, "×");
+    close.onclick = closeDetail;
     detail.replaceChildren(
+      close,
       el("div", { class: "title" }, d.title),
-      el("div", { class: "meta" }, `${(d.authors || []).join(", ") || "Unknown authors"}`, el("br"),
+      el("div", { class: "meta" }, (d.authors || []).join(", ") || "Unknown authors", el("br"),
          [d.venue, d.year].filter(Boolean).join(" · ")),
       el("div", {},
-        el("span", { class: "pill" }, status),
+        el("span", { class: "pill" }, STATUS[d.status] || d.status),
         el("span", { class: "pill" }, `cited by ${d.cited_by_relevant} relevant`),
-        d.citation_count != null ? el("span", { class: "pill" }, `${d.citation_count.toLocaleString()} citations overall`) : "",
-        cl ? el("span", { class: "pill", style: `border-color:${color(cl.id)}` }, `cluster: ${cl.words.join(", ") || cl.anchor}`) : ""),
+        d.citation_count != null ? el("span", { class: "pill" }, `${Number(d.citation_count).toLocaleString()} citations overall`) : null),
       el("p", { class: "abstract" }, d.abstract || "No abstract available."),
-      el("p", {}, el("a", { href: d.url, target: "_blank", rel: "noopener" }, "Open paper ↗")),
-      neighbours.length ? el("h2", {}, `Linked relevant papers (${neighbours.length})`) : "",
+      d.url ? el("p", {}, el("a", { href: d.url, target: "_blank", rel: "noopener" }, "Open paper ↗")) : null,
+      neighbours.length ? el("h2", {}, `Linked relevant papers (${neighbours.length})`) : null,
       el("ul", {}, ...neighbours.slice(0, 25).map(n => {
-        const li = el("li", { class: "row" }, el("span", { class: "t" }, `${n.title}${n.year ? " (" + n.year + ")" : ""}`));
+        const li = el("li", { class: "row" }, `${n.title}${n.year ? " (" + n.year + ")" : ""}`);
         li.onclick = () => select(n.id);
         return li;
       })),
     );
+    detail.classList.add("on");
+    side.scrollTop = 0;
   }
   function select(id) {
-    const node = cy.getElementById(id);
-    if (node.empty()) return;
-    if (node.hasClass("hidden")) { tierLevel = tierOrder.indexOf(node.data("tier")); applyTiers(); }
-    cy.$(":selected").unselect();
-    node.select();
-    clearHighlight();
-    focusNode(node);
-    showDetail(node.data());
-    cy.animate({ center: { eles: node }, zoom: Math.max(cy.zoom(), 1.2) }, { duration: 300 });
+    try {
+      const node = cy.getElementById(id);
+      if (node.empty()) return;
+      if (node.hasClass("hidden")) { tierLevel = tierOrder.indexOf(node.data("tier")); applyTiers(false); }
+      cy.$(":selected").unselect();
+      node.select();
+      clearHighlight();
+      focusNode(node);
+      showDetail(node.data());
+      cy.animate({ center: { eles: node } }, { duration: 250 });
+    } catch (err) {
+      detail.replaceChildren(el("div", { class: "error" }, "Couldn't show this paper: " + (err && err.stack || err)));
+      detail.classList.add("on");
+      side.scrollTop = 0;
+    }
   }
   cy.on("tap", "node", e => select(e.target.id()));
-  cy.on("tap", e => { if (e.target === cy) { cy.$(":selected").unselect(); clearHighlight(); } });
-
-  // ---- cluster legend
-  const clusterCounts = {};
-  data.nodes.forEach(n => clusterCounts[n.cluster] = (clusterCounts[n.cluster] || 0) + 1);
-  document.getElementById("clusters").replaceChildren(...data.clusters.map(c => {
-    const li = el("li", { class: "row" },
-      el("i", { class: "dot", style: `background:${color(c.id)}` }),
-      el("span", { class: "count" }, String(c.size)),
-      el("span", {}, el("span", { class: "t" }, c.anchor), el("br"),
-         el("span", { class: "words" }, c.words.join(" · "))));
-    li.dataset.cid = c.id;
-    li.onclick = () => clusterFocus === c.id ? clearHighlight() : focusCluster(c.id);
-    return li;
-  }));
+  cy.on("tap", e => { if (e.target === cy) closeDetail(); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape") closeDetail(); });
 
   // ---- ranked list
-  const ranked = [...data.nodes].sort((a, b) => b.cited_by_relevant - a.cited_by_relevant || (b.citation_count || 0) - (a.citation_count || 0)).slice(0, 15);
+  const ranked = [...data.nodes]
+    .sort((a, b) => b.cited_by_relevant - a.cited_by_relevant || (b.citation_count || 0) - (a.citation_count || 0))
+    .slice(0, 20);
   document.getElementById("top").replaceChildren(...ranked.map(n => {
     const li = el("li", { class: "row" },
-      el("i", { class: "dot" + (n.tier === "core" ? "" : " hollow"),
-                style: n.tier === "core" ? `background:${color(n.cluster)}` : `border-color:${color(n.cluster)}` }),
+      el("i", { class: "dot " + (n.tier === "core" ? "relevant" : n.tier) }),
       el("span", { class: "count" }, String(n.cited_by_relevant)),
-      el("span", { class: "t" }, n.title));
-    li.title = n.tier === "core" ? "relevant" : "not marked relevant";
+      el("span", {}, n.title));
+    li.title = STATUS[n.status] || n.status;
     li.onclick = () => select(n.id);
     return li;
   }));
 
   applyTiers();
+  window.__citecrawl = { cy, select };  // handle for automated checks
 }
 </script>
 </body>

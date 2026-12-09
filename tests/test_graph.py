@@ -52,13 +52,11 @@ def test_clusters_follow_shared_references_and_are_deterministic(conn):
            [(n["id"], n["cluster"], n["x"], n["y"]) for n in g2["nodes"]]
     c = {n["id"]: n["cluster"] for n in g1["nodes"]}
     assert c["a1"] == c["a2"] == c["a3"] and c["b1"] == c["b2"] == c["b3"] and c["a1"] != c["b1"]
-    labels = {cl["id"]: cl for cl in g1["clusters"]}
-    assert labels[c["a1"]]["size"] >= 3 and labels[c["a1"]]["anchor"].startswith("Paper a")
 
 
 def test_empty_project(conn):
     g = build_graph(conn)
-    assert g["nodes"] == [] and g["edges"] == [] and g["clusters"] == []
+    assert g["nodes"] == [] and g["edges"] == []
 
 
 def test_standalone_html_embeds_data(conn):

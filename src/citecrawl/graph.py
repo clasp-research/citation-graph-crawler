@@ -9,17 +9,16 @@ Edges: citation links among the included papers, undirected.
 
 Node size is `cited_by_relevant`: how many seed/relevant papers cite it.
 
-Clusters (core papers only) come from Louvain community detection on a weighted
-similarity graph: bibliographic coupling (cosine similarity of the papers'
-reference sets, i.e. how much they cite the same works) plus a smaller weight for
-direct citations. Non-core papers join the cluster most of their core neighbours
-belong to.
+Layout: positions come from a force-directed layout over a similarity graph:
+bibliographic coupling (cosine similarity of the papers' reference sets, i.e. how
+much they cite the same works) plus citations. Clusters (Louvain communities over
+that similarity) aren't shown, but citations within a cluster pull harder in the
+layout, so related work sits together.
 """
 from __future__ import annotations
 
 import json
 import math
-import re
 import sqlite3
 from collections import Counter, defaultdict
 
@@ -27,9 +26,6 @@ CORE = ("seed", "relevant")
 OPEN = ("pending", "unsure")
 DIRECT_WEIGHT = 0.3       # weight of a direct citation relative to full coupling
 MIN_COUPLING = 0.05       # ignore weaker coupling links
-STOPWORDS = set("""a an and are as at based be by for from in into is it its of on or the to towards
-using via with without we our new efficient approach study analysis paper toward over under
-""".split())
 
 
 def build_graph(conn: sqlite3.Connection, hub_min: int = 3) -> dict:
@@ -108,7 +104,6 @@ def build_graph(conn: sqlite3.Connection, hub_min: int = 3) -> dict:
     return {
         "nodes": nodes,
         "edges": edges,
-        "clusters": _cluster_labels(nodes),
         "hub_min": hub_min,
     }
 
@@ -215,35 +210,3 @@ def _place_satellites(ids: list[str], neighbours: dict[str, set[str]],
         angle = rng.random() * 2 * math.pi
         positions[pid] = (round(ax + dx / norm * r + math.cos(angle) * 25, 1),
                           round(ay + dy / norm * r + math.sin(angle) * 25, 1))
-
-
-def _cluster_labels(nodes: list[dict]) -> list[dict]:
-    """Per cluster: size, its most-cited-by-relevant core paper, and distinctive title words."""
-    by_cluster: dict[int, list[dict]] = defaultdict(list)
-    for n in nodes:
-        if n["tier"] == "core" and n["cluster"] >= 0:
-            by_cluster[n["cluster"]].append(n)
-
-    def words(title: str) -> set[str]:
-        return {w for w in re.findall(r"[a-z][a-z0-9\-]{2,}", title.lower()) if w not in STOPWORDS}
-
-    overall: Counter[str] = Counter()
-    for n in nodes:
-        if n["tier"] == "core":
-            overall.update(words(n["title"]))
-    total = max(1, sum(1 for n in nodes if n["tier"] == "core"))
-
-    labels = []
-    for cid, members in sorted(by_cluster.items()):
-        counts: Counter[str] = Counter()
-        for m in members:
-            counts.update(words(m["title"]))
-        # distinctive: frequent here, relatively rarer overall
-        scored = sorted(
-            (w for w, c in counts.items() if c >= 2 or len(members) <= 3),
-            key=lambda w: (counts[w] / len(members)) / ((overall[w] + 1) / (total + 1)) * math.log1p(counts[w]),
-            reverse=True,
-        )
-        anchor = max(members, key=lambda m: (m["cited_by_relevant"], m["citation_count"] or 0))
-        labels.append({"id": cid, "size": len(members), "anchor": anchor["title"], "words": scored[:3]})
-    return labels

@@ -175,12 +175,12 @@ It stops when: nothing is left to crawl or triage (**done**; whatever remains is
 ### `graph [-o FILE]`
 Explore the citation graph in your browser: which papers your relevant papers lean on, and how the relevant papers group into lines of work. `citecrawl graph` starts a small local server (reachable only from this computer) and opens the page. Refresh the page to pick up new verdicts; Ctrl-C stops the server. `-o graph.html` writes a standalone file with the data embedded instead, for sharing.
 
-- **Which papers appear:** your seed and relevant papers, plus **hubs**: papers you haven't marked relevant that at least 3 relevant papers cite (`--hub-min N`). Hubs are drawn hollow; they're the important papers you may have missed or set aside. A toggle adds pending and unsure papers.
+- **Which papers appear:** your seed and relevant papers (filled), plus **hubs**: papers you haven't marked relevant that at least 3 relevant papers cite (`--hub-min N`). Hubs are drawn hollow; they're the important papers you may have missed or set aside. A toggle adds pending and unsure papers (dashed).
 - **Size:** how many of your relevant papers cite the paper (not its overall citation count).
-- **Color = cluster:** relevant papers are grouped by how much they cite the same works (bibliographic coupling) plus direct citations, using Louvain community detection. Hubs take the cluster of the relevant papers citing them. The legend names each cluster by its most-cited paper and a few distinctive title words; click a cluster to highlight it.
+- **Layout:** papers that cite the same works sit close together, so related lines of work form visible groups. It's computed in Python, so it's the same every time and doesn't move when you change which papers are shown.
 - **Most cited by your relevant papers:** a ranked list beside the graph. Hollow entries are papers you haven't marked relevant.
-- **Hover** a paper for its title, authors and year. **Click** it for the full details (abstract, venue, status, cluster, links) and its neighbours among your relevant papers.
-- Edges are citation links, drawn undirected. The layout is computed in Python, so it's the same every time and doesn't move when you change which papers are shown. The page loads Cytoscape.js from cdnjs, so it needs internet access.
+- **Hover** a paper for its title, authors and year, with its citation links highlighted. **Click** it (or a list entry) for the details at the top of the sidebar: abstract, venue, status, citation counts, link, and its neighbours among your relevant papers. Esc, × or clicking the background closes it.
+- Edges are citation links, drawn undirected. The page loads Cytoscape.js from cdnjs, so it needs internet access.
 
 ### `export [-o FILE] [--status S ...]`
 Write papers as CSV. By default it exports seed and relevant papers to stdout. Repeat `--status` to include several statuses. Columns: id, title, authors, year, venue, citation_count, status, depth, doi, url. For other columns (abstract, arxiv_id, …), use `sql … --format csv` on `v_papers`.

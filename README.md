@@ -6,18 +6,44 @@ Paper data comes from the [Semantic Scholar Graph API](https://api.semanticschol
 
 ## Install
 
+### Using it (no clone needed)
+
+Install with [pipx](https://pipx.pypa.io) (or [uv](https://docs.astral.sh/uv/)). Either one puts `citecrawl` on your PATH in its own isolated environment, so it works from any folder without activating anything:
+
 ```sh
+pipx install git+ssh://git@github.com/clasp-research/citation-graph-crawler.git
+# or: uv tool install git+ssh://git@github.com/clasp-research/citation-graph-crawler.git
+```
+
+The repository is private, so this needs GitHub access to it over SSH. To get a specific version once releases are tagged, add `@<tag>` to the URL (e.g. `…/citation-graph-crawler.git@v0.2.0`).
+
+Updating and removing:
+```sh
+pipx upgrade citecrawl        # or: uv tool upgrade citecrawl
+pipx uninstall citecrawl      # or: uv tool uninstall citecrawl
+```
+
+Don't have pipx? `brew install pipx && pipx ensurepath` on macOS, or see the [pipx install guide](https://pipx.pypa.io/stable/installation/).
+
+Each project is just its database file (`citecrawl.db`, or wherever `--db` / `CITECRAWL_DB` points), so upgrading `citecrawl` never touches your data. Older project databases are upgraded automatically the next time you open them.
+
+### Developing it
+
+```sh
+git clone git@github.com:clasp-research/citation-graph-crawler.git && cd citation-graph-crawler
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
+```
+
+`-e` (editable) means code changes take effect immediately, with no reinstall. Inside `.venv`, `citecrawl` only works after `source .venv/bin/activate` in each new terminal. To get the development version on your PATH everywhere instead, run `pipx install -e .` from the clone; after that, a `git pull` updates it.
+
+### Semantic Scholar API key
+
+```sh
 export S2_API_KEY=...   # optional but strongly recommended: https://www.semanticscholar.org/product/api#api-key
 ```
 
-Without an S2 API key you share Semantic Scholar's public rate limit, which is often congested. `citecrawl` waits and retries on its own, but crawls will be slow.
-
-`citecrawl` is installed inside `.venv`, so each new terminal needs `source .venv/bin/activate` first. Alternatively, run `.venv/bin/citecrawl` directly, or add an alias to your shell profile:
-```sh
-alias citecrawl="/path/to/citation-graph-crawler/.venv/bin/citecrawl"
-```
+Without an S2 API key you share Semantic Scholar's public rate limit, which is often congested. `citecrawl` waits and retries on its own, but crawls will be slow. Put the `export` line in your shell profile (e.g. `~/.zshrc`) so every terminal has it.
 
 ## Quick start
 

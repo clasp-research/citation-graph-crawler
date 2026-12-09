@@ -57,6 +57,21 @@ def _verdict_line(conn, v) -> str:
     return f"[dim]\\[{v.paper_id[:8]}][/dim] [{c}]{v.label:<10}[/{c}] {title}  [dim]{v.reason[:100]}[/dim]"
 
 
+def _title_matcher(conn, src, log):
+    """The project's title matcher if `init --match-titles` turned it on, refreshing
+    the ePrint listing first when it's over a week old."""
+    if db.get_setting(conn, "match_titles") != "1":
+        return None
+    from .sources import eprint
+    if eprint.is_stale(conn):
+        try:
+            n = eprint.refresh(conn)
+            log(f"[dim]Refreshed the ePrint title listing ({n:,} papers).[/dim]")
+        except Exception as e:  # stale listing still works; don't block the crawl
+            log(f"[yellow]Couldn't refresh the ePrint listing ({e}); using the stored copy.[/yellow]")
+    return crawler.make_title_matcher(src, eprint.EprintIndex(conn))
+
+
 def source(conn, on_wait=None):
     from .sources.semantic_scholar import SemanticScholar
     if not os.environ.get("S2_API_KEY"):
@@ -65,13 +80,26 @@ def source(conn, on_wait=None):
 
 
 @app.command()
-def init(path: Annotated[Path, typer.Argument()] = DEFAULT_DB):
-    """Create a new project database."""
-    if path.exists():
+def init(path: Annotated[Path, typer.Argument()] = DEFAULT_DB,
+         match_titles: Annotated[bool, typer.Option(help="Turn on title matching for references S2 can't link (e.g. IACR ePrint papers). Downloads the ePrint title listing (~7 MB, one request). Can be run on an existing project.")] = False):
+    """Create a new project database (or change settings on an existing one)."""
+    existed = path.exists()
+    conn = open_db(path, must_exist=False)
+    if existed and not match_titles:
         console.print(f"{path} already exists; leaving it as is.")
-    open_db(path, must_exist=False).close()
-    console.print(f"Initialized [b]{path}[/b]. Next: [b]citecrawl --db {path} seed <DOI|arXiv id|title> ...[/b]"
-                  if path != DEFAULT_DB else f"Initialized [b]{path}[/b]. Next: [b]citecrawl seed <DOI|arXiv id|title> ...[/b]")
+    elif not existed:
+        console.print(f"Initialized [b]{path}[/b].")
+    if match_titles:
+        from .sources import eprint
+        console.print("Downloading the IACR ePrint title listing…")
+        n = eprint.refresh(conn)
+        db.set_setting(conn, "match_titles", "1")
+        console.print(f"Title matching is on: {n:,} ePrint titles stored. "
+                      "`crawl` and `auto` will use it automatically and refresh it weekly.")
+    if not existed:
+        nxt = "citecrawl seed <DOI|arXiv id|title> ..." if path == DEFAULT_DB else f"citecrawl seed --db {path} <DOI|arXiv id|title> ..."
+        console.print(f"Next: [b]{nxt}[/b]")
+    conn.close()
 
 
 @app.command()
@@ -106,7 +134,6 @@ def crawl(max_depth: Annotated[Optional[int], typer.Option(help="Don't expand pa
           notify: Annotated[bool, typer.Option(help="Desktop notification + bell when a crawl longer than 10s finishes.")] = True,
           refetch_refs: Annotated[bool, typer.Option(help="Re-check reference lists of papers already crawled (e.g. to pick up the OpenAlex fallback).")] = False,
           openalex: Annotated[bool, typer.Option(help="Use OpenAlex to fill in references Semantic Scholar is missing.")] = True,
-          match_titles: Annotated[bool, typer.Option(help="Match references S2 couldn't link (often mangled PDF text, e.g. ePrint papers) by title. ~1 extra request per leftover reference.")] = False,
           db_path: DbOpt = DEFAULT_DB):
     """Fetch references and citations for every seed/relevant paper not yet expanded."""
     conn = open_db(db_path)
@@ -134,7 +161,7 @@ def crawl(max_depth: Annotated[Optional[int], typer.Option(help="Don't expand pa
             fallback = crawler.make_ref_fallback(src, OpenAlex(conn))
         result = crawler.crawl(conn, src, max_depth, max_citations, on_progress=progress,
                                ref_fallback=fallback, refetch=refetch_refs,
-                               title_matcher=crawler.make_title_matcher(src) if match_titles else None)
+                               title_matcher=_title_matcher(conn, src, console.print))
     except S2Error:
         if notify and time.monotonic() - started > 10:
             send_notification("citecrawl: crawl stopped", "Semantic Scholar error; see the terminal.")
@@ -199,7 +226,11 @@ def _print_status(conn, path: Path | None = None):
     last_crawl = conn.execute("SELECT MAX(expanded_at) t FROM paper_state").fetchone()["t"]
     last_review = conn.execute(
         "SELECT MAX(created_at) t FROM judgments WHERE judge = 'human'").fetchone()["t"]
-    console.print(f"[dim]Last crawl: {_ago(last_crawl)} · last review: {_ago(last_review)}[/dim]\n")
+    extra = ""
+    if db.get_setting(conn, "match_titles") == "1":
+        from .sources import eprint
+        extra = f" · ePrint listing: {eprint.count(conn):,} titles, updated {_ago(db.get_setting(conn, 'eprint_fetched_at'))}"
+    console.print(f"[dim]Last crawl: {_ago(last_crawl)} · last review: {_ago(last_review)}{extra}[/dim]\n")
 
     unexpanded = len(db.to_expand(conn))
     steps = []

@@ -105,10 +105,24 @@ def pack(phrases: list[str], budget: int = QUERY_BUDGET) -> list[list[str]]:
 def match_titles(raw_titles: Iterable[str],
                  bulk_search: Callable[[str], list[Paper]],
                  search_title: Callable[[str], Paper | None],
-                 is_retryable_error: Callable[[Exception], bool] = lambda e: True) -> dict[str, Paper]:
-    """Map raw reference strings -> matched S2 papers (unmatched ones omitted)."""
-    todo = {raw: clean(raw) for raw in dict.fromkeys(raw_titles) if looks_like_paper(raw)}
+                 is_retryable_error: Callable[[Exception], bool] = lambda e: True,
+                 eprint_lookup: Callable[[str], str | None] | None = None) -> dict[str, Paper]:
+    """Map raw reference strings -> matched S2 papers (unmatched ones omitted).
+
+    With eprint_lookup, strings matching an IACR ePrint title are searched for
+    under that clean title instead of a best-effort de-garbled one."""
+    todo: dict[str, str] = {}
+    exact: dict[str, str] = {}  # raw -> clean ePrint title
+    for raw in dict.fromkeys(raw_titles):
+        title = eprint_lookup(raw) if eprint_lookup else None
+        if title:
+            todo[raw] = exact[raw] = title
+        elif looks_like_paper(raw):
+            todo[raw] = clean(raw)
     found: dict[str, Paper] = {}
+
+    def accept(raw: str, candidate: str | None) -> bool:
+        return same_title(raw, candidate) or (raw in exact and same_title(exact[raw], candidate))
 
     def run_batch(raws: list[str]) -> None:
         query = " | ".join(_phrase(todo[r]) for r in raws)
@@ -123,7 +137,7 @@ def match_titles(raw_titles: Iterable[str],
         for raw in raws:
             if raw not in found:
                 for h in hits:
-                    if same_title(raw, h.title):
+                    if accept(raw, h.title):
                         found[raw] = h
                         break
 
@@ -139,6 +153,6 @@ def match_titles(raw_titles: Iterable[str],
             hit = search_title(todo[raw])
         except Exception:
             continue
-        if hit is not None and same_title(raw, hit.title):
+        if hit is not None and accept(raw, hit.title):
             found[raw] = hit
     return found

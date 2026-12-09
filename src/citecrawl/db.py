@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS judgments (
     judge TEXT NOT NULL,
     label TEXT NOT NULL CHECK (label IN {LABELS!r}),
     reason TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    cost REAL                      -- LLM spend in dollars for this verdict (NULL for humans)
 );
 CREATE INDEX IF NOT EXISTS judgments_paper ON judgments(paper_id);
 
@@ -157,6 +158,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if cols and "possible_duplicate_of" not in cols:
         conn.execute("ALTER TABLE paper_state ADD COLUMN possible_duplicate_of TEXT")
         conn.commit()
+    jcols = [r["name"] for r in conn.execute("PRAGMA table_info(judgments)")]
+    if jcols and "cost" not in jcols:
+        conn.execute("ALTER TABLE judgments ADD COLUMN cost REAL")
+        conn.commit()
 
 
 # ---------------------------------------------------------------- papers / edges
@@ -267,12 +272,13 @@ def resolve_status(conn, paper_id: str) -> str:
     return row["label"] if row else "pending"
 
 
-def judge(conn, paper_id: str, label: str, judge_name: str = "human", reason: str | None = None) -> str:
+def judge(conn, paper_id: str, label: str, judge_name: str = "human", reason: str | None = None,
+          cost: float | None = None) -> str:
     if label not in LABELS:
         raise ValueError(f"bad label {label!r}")
     conn.execute(
-        "INSERT INTO judgments (paper_id, judge, label, reason, created_at) VALUES (?,?,?,?,?)",
-        (paper_id, judge_name, label, reason, now()),
+        "INSERT INTO judgments (paper_id, judge, label, reason, created_at, cost) VALUES (?,?,?,?,?,?)",
+        (paper_id, judge_name, label, reason, now(), cost),
     )
     status = resolve_status(conn, paper_id)
     set_status(conn, paper_id, status)
@@ -314,6 +320,16 @@ def find_papers(conn, identifier: str, limit: int = 20) -> list[sqlite3.Row]:
         base + "WHERE p.title LIKE ? ORDER BY COALESCE(p.citation_count, 0) DESC LIMIT ?",
         (f"%{identifier.strip()}%", limit),
     ).fetchall()
+
+
+def llm_spend(conn) -> float:
+    """Total recorded LLM spending for this project, in dollars."""
+    return conn.execute("SELECT COALESCE(SUM(cost), 0) FROM judgments WHERE judge LIKE 'llm:%'").fetchone()[0]
+
+
+def project_budget(conn) -> float | None:
+    value = get_setting(conn, "llm_budget")
+    return float(value) if value else None
 
 
 def get_setting(conn, key: str, default: str | None = None) -> str | None:

@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -171,43 +171,57 @@ def run(conn: sqlite3.Connection, rows, model: str, system: str, mode: str = "hy
         on_verdict: Callable[[Verdict, int, int], None] | None = None,
         on_error: Callable[[str, Exception], None] | None = None) -> TriageResult:
     """Judge `rows` in parallel; all DB writes happen on this thread.
-    With max_cost, stop submitting work once the actual cost reaches it (requests
-    already in flight still finish and are recorded, so it can overshoot by up to
-    `concurrency` requests)."""
+
+    Requests are handed out one at a time (at most `concurrency` in flight), and
+    with max_cost no new request starts once spending reaches it. Requests already
+    in flight still finish and are recorded, so it can overshoot by at most
+    `concurrency - 1` requests."""
+    from concurrent.futures import FIRST_COMPLETED, wait
+
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
     result = TriageResult()
     judge_name = f"llm:{model}"
+    queue = list(rows)
+    inflight: dict = {}
+
+    def budget_left() -> bool:
+        return max_cost is None or result.cost < max_cost
+
     with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
-        futures = {pool.submit(judge_one, model, system, paper_message(conn, r), completion): r["id"]
-                   for r in rows}
+        def fill():
+            while queue and len(inflight) < max(1, concurrency) and budget_left():
+                r = queue.pop(0)
+                inflight[pool.submit(judge_one, model, system, paper_message(conn, r), completion)] = r["id"]
+
         try:
-            for fut in as_completed(futures):
-                pid = futures[fut]
-                if fut.cancelled():
-                    continue
-                try:
-                    label, reason, cost = fut.result()
-                except Exception as e:  # one bad response shouldn't stop the run
-                    if _is_fatal(e):
-                        raise
-                    result.failures.append((pid, str(e)))
-                    if on_error:
-                        on_error(pid, e)
-                    continue
-                if mode == "auto" and label == "unsure":
-                    label, reason = "irrelevant", f"[unsure → irrelevant in auto mode] {reason}"
-                db.judge(conn, pid, label, judge_name=judge_name, reason=reason)
-                v = Verdict(pid, label, reason, cost)
-                result.verdicts.append(v)
-                if on_verdict:
-                    on_verdict(v, len(result.verdicts) + len(result.failures), len(rows))
-                if max_cost is not None and result.cost >= max_cost and not result.stopped_for_budget:
-                    result.stopped_for_budget = True
-                    for f in futures:
-                        f.cancel()
+            fill()
+            while inflight:
+                done, _ = wait(inflight, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    pid = inflight.pop(fut)
+                    try:
+                        label, reason, cost = fut.result()
+                    except Exception as e:  # one bad response shouldn't stop the run
+                        if _is_fatal(e):
+                            raise
+                        result.failures.append((pid, str(e)))
+                        if on_error:
+                            on_error(pid, e)
+                        continue
+                    if mode == "auto" and label == "unsure":
+                        label, reason = "irrelevant", f"[unsure → irrelevant in auto mode] {reason}"
+                    db.judge(conn, pid, label, judge_name=judge_name, reason=reason, cost=cost)
+                    v = Verdict(pid, label, reason, cost)
+                    result.verdicts.append(v)
+                    if on_verdict:
+                        on_verdict(v, len(result.verdicts) + len(result.failures), len(rows))
+                fill()
+            if queue and not budget_left():
+                result.stopped_for_budget = True
         except BaseException:
-            for f in futures:
+            queue.clear()
+            for f in inflight:
                 f.cancel()
             raise
     return result

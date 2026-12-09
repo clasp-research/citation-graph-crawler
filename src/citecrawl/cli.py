@@ -301,28 +301,74 @@ def status(db_path: DbOpt = DEFAULT_DB):
     _print_status(open_db(db_path), db_path)
 
 
-@app.command()
-def topic(text: Annotated[Optional[str], typer.Argument(help="Description of your research topic.")] = None,
-          file: Annotated[Optional[Path], typer.Option("--file", "-f", help="Read the description from a file.")] = None,
-          db_path: DbOpt = DEFAULT_DB):
-    """Set (or show) the research-topic description the LLM judges relevance against."""
+def _budget_line(conn) -> str:
+    """'$3.40 of $20.00 project budget spent' (or just the spend when no budget)."""
+    spent, budget = db.llm_spend(conn), db.project_budget(conn)
+    if budget is None:
+        return f"${spent:.2f} spent so far (no project budget set; `citecrawl llm-setup --budget N`)"
+    return f"${spent:.2f} of ${budget:.2f} project budget spent (${max(budget - spent, 0):.2f} left)"
+
+
+def _budget_stop_message(conn, run_spent: float, run_budget: float | None) -> str:
+    left = _project_remaining(conn)
+    if left is not None and (run_budget is None or left <= run_budget - run_spent):
+        return (f"Project budget used up (${db.llm_spend(conn):.2f} spent). "
+                "Raise it with `citecrawl llm-setup --budget N`.")
+    return f"This run spent ${run_spent:.2f}. Rerun (or use a larger --budget) to continue."
+
+
+def _project_remaining(conn) -> float | None:
+    budget = db.project_budget(conn)
+    return None if budget is None else budget - db.llm_spend(conn)
+
+
+@app.command("llm-setup")
+def llm_setup(topic: Annotated[Optional[str], typer.Option(help="Description of your research topic; a few sentences on what is and isn't relevant works best.")] = None,
+              topic_file: Annotated[Optional[Path], typer.Option(help="Read the topic description from a file.")] = None,
+              budget: Annotated[Optional[float], typer.Option(help="Total LLM spending cap for this project, in dollars, across all triage/auto runs. 0 removes it.")] = None,
+              model: Annotated[Optional[str], typer.Option(help="Default LiteLLM model, e.g. anthropic/claude-opus-5-5, anthropic/claude-haiku-5-5, openai/gpt-5, ollama/llama3.1.")] = None,
+              db_path: DbOpt = DEFAULT_DB):
+    """Set up LLM triage: research topic, total budget, and default model.
+
+    With no options, asks for each one (press Enter to keep the current value)."""
+    from . import triage as tr
     conn = open_db(db_path)
-    if file:
-        text = file.read_text()
-    if not text:
-        current = db.get_setting(conn, "topic")
-        if current:
-            console.print(current)
-        else:
-            console.print("No topic set. Example: [b]citecrawl topic \"Zero-knowledge proofs that an image "
-                          "was edited only by permitted transformations (crop, resize, ...).\"[/b]")
-        return
-    db.set_setting(conn, "topic", text.strip())
-    console.print("Topic saved. Next: [b]citecrawl triage[/b]")
+    if topic_file:
+        topic = topic_file.read_text()
+    current = {"topic": db.get_setting(conn, "topic"), "budget": db.project_budget(conn),
+               "model": db.get_setting(conn, "llm_model") or tr.DEFAULT_MODEL}
+    if topic is None and budget is None and model is None:  # interactive
+        if current["topic"]:
+            console.print(f"[b]Current topic:[/b] {current['topic']}")
+        topic = typer.prompt("Research topic (what is and isn't relevant)",
+                             default=current["topic"] or "", show_default=False).strip() or current["topic"]
+        b = typer.prompt("Total LLM budget for this project in dollars (0 = no cap)",
+                         default=f"{current['budget']:.2f}" if current["budget"] is not None else "0")
+        budget = float(b)
+        model = typer.prompt("Default model", default=current["model"])
+    if topic is not None and topic.strip():
+        db.set_setting(conn, "topic", topic.strip())
+    if budget is not None:
+        if budget < 0:
+            console.print("[red]Budget can't be negative.[/red]")
+            raise typer.Exit(1)
+        db.set_setting(conn, "llm_budget", None if budget == 0 else str(budget))
+    if model:
+        db.set_setting(conn, "llm_model", model)
+
+    t = Table(show_header=False, box=None, padding=(0, 2))
+    t.add_column(style="b")
+    t.add_column(overflow="fold")
+    t.add_row("Topic", db.get_setting(conn, "topic") or "[yellow]not set[/yellow]")
+    t.add_row("Model", db.get_setting(conn, "llm_model") or tr.DEFAULT_MODEL)
+    t.add_row("Budget", _budget_line(conn))
+    console.print(t)
+    if not db.get_setting(conn, "topic"):
+        console.print("[yellow]Set a topic before running triage or auto.[/yellow]")
 
 
 @app.command()
-def triage(model: Annotated[Optional[str], typer.Option(help="Any LiteLLM model string, e.g. anthropic/claude-opus-5-5, openai/gpt-5, ollama/llama3.1. Remembered for next time.")] = None,
+def triage(model: Annotated[Optional[str], typer.Option(help="Any LiteLLM model string, e.g. anthropic/claude-opus-5-5, openai/gpt-5, ollama/llama3.1. Default: the one set with llm-setup.")] = None,
            mode: Annotated[str, typer.Option(help="hybrid: you review the papers the LLM is unsure about. auto: unsure counts as irrelevant.")] = "hybrid",
            limit: Annotated[Optional[int], typer.Option(help="Judge at most N papers (in review-queue order).")] = None,
            concurrency: Annotated[int, typer.Option(help="Parallel LLM requests.")] = 4,
@@ -337,7 +383,7 @@ def triage(model: Annotated[Optional[str], typer.Option(help="Any LiteLLM model 
     conn = open_db(db_path)
     topic_text = db.get_setting(conn, "topic")
     if not topic_text:
-        console.print("[red]Set a topic description first:[/red] [b]citecrawl topic \"...\"[/b] "
+        console.print("[red]Set a topic description first:[/red] [b]citecrawl llm-setup[/b] "
                       "(a few sentences on what counts as relevant works best).")
         raise typer.Exit(1)
     model = model or db.get_setting(conn, "llm_model") or tr.DEFAULT_MODEL
@@ -355,9 +401,14 @@ def triage(model: Annotated[Optional[str], typer.Option(help="Any LiteLLM model 
                   f"~{est.input_tokens:,} input + ~{est.output_tokens:,} output tokens → estimated cost [b]{cost}[/b]")
     console.print("[dim]Output is estimated at ~%d tokens/paper; models that reason before answering "
                   "may use more.[/dim]" % tr.EST_OUTPUT_TOKENS)
+    console.print(f"Budget: {_budget_line(conn)}")
+    remaining = _project_remaining(conn)
+    if remaining is not None and remaining <= 0:
+        console.print("[red]The project budget is used up.[/red] Raise it with "
+                      "[b]citecrawl llm-setup --budget N[/b].")
+        raise typer.Exit(1)
     if not yes and not typer.confirm("Proceed?", default=True):
         raise typer.Exit(0)
-    db.set_setting(conn, "llm_model", model)
 
     colors = LABEL_COLORS
 
@@ -369,7 +420,8 @@ def triage(model: Annotated[Optional[str], typer.Option(help="Any LiteLLM model 
 
     started = time.monotonic()
     try:
-        result = tr.run(conn, rows, model, system, mode, concurrency, on_verdict=show, on_error=err)
+        result = tr.run(conn, rows, model, system, mode, concurrency, on_verdict=show, on_error=err,
+                        max_cost=remaining if est.cost is not None else None)
     except KeyboardInterrupt:
         console.print("\n[yellow]Stopped. Verdicts so far are saved; rerun to continue.[/yellow]")
         raise typer.Exit(130)
@@ -381,6 +433,9 @@ def triage(model: Annotated[Optional[str], typer.Option(help="Any LiteLLM model 
                   f"[b]{counts['unsure']}[/b] unsure"
                   + (f", [red]{len(result.failures)} failed[/red] (still pending; rerun to retry)" if result.failures else "")
                   + (f" · actual cost ${result.cost:.2f}" if result.cost else ""))
+    if result.stopped_for_budget:
+        console.print("[yellow]Stopped: the project budget is used up.[/yellow] Raise it with "
+                      "[b]citecrawl llm-setup --budget N[/b].")
     dedup.sweep(conn)
     if time.monotonic() - started > 10:
         from .notify import notify as send_notification
@@ -392,7 +447,7 @@ def triage(model: Annotated[Optional[str], typer.Option(help="Any LiteLLM model 
 @app.command()
 def auto(model: Annotated[Optional[str], typer.Option(help="LiteLLM model string (default: the last one used, else anthropic/claude-opus-5-5).")] = None,
          mode: Annotated[str, typer.Option(help="Triage mode. hybrid: unsure papers wait for you. auto: unsure counts as irrelevant.")] = "hybrid",
-         budget: Annotated[float, typer.Option(help="Stop once this run's LLM spending reaches this many dollars.")] = 5.0,
+         budget: Annotated[Optional[float], typer.Option(help="Optional extra cap: stop once this run's LLM spending reaches this many dollars. The project budget from llm-setup always applies.")] = None,
          max_citations: Annotated[Optional[int], typer.Option(help="Keep at most N citing papers per paper (rest deferred).")] = 500,
          max_depth: Annotated[Optional[int], typer.Option(help="Don't expand papers this many hops from a seed.")] = None,
          openalex: Annotated[bool, typer.Option(help="Use OpenAlex to fill in references Semantic Scholar is missing.")] = True,
@@ -413,7 +468,7 @@ def auto(model: Annotated[Optional[str], typer.Option(help="LiteLLM model string
     conn = open_db(db_path)
     topic_text = db.get_setting(conn, "topic")
     if not topic_text:
-        console.print("[red]Set a topic first:[/red] [b]citecrawl topic \"...\"[/b]")
+        console.print("[red]Set a topic first:[/red] [b]citecrawl llm-setup[/b]")
         raise typer.Exit(1)
     if db.status_counts(conn)["seed"] == 0:
         console.print("[red]No seed papers yet:[/red] [b]citecrawl seed <DOI | arXiv id | title> ...[/b]")
@@ -433,8 +488,13 @@ def auto(model: Annotated[Optional[str], typer.Option(help="LiteLLM model string
     t.add_row("Model", model)
     t.add_row("Triage mode", "hybrid — unsure papers wait for your review" if mode == "hybrid"
               else "auto — unsure counts as irrelevant")
-    t.add_row("Budget", f"${budget:.2f} of LLM spending for this run" + ("" if priced else
-              "  [yellow](model isn't in LiteLLM's price table: spending can't be tracked, so the budget won't stop the run)[/yellow]"))
+    budget_text = _budget_line(conn) + (f" · this run: at most ${budget:.2f}" if budget is not None else "")
+    if db.project_budget(conn) is None and budget is None:
+        budget_text += "  [yellow]Nothing limits spending: set one with `citecrawl llm-setup --budget N`.[/yellow]"
+    if not priced:
+        budget_text += ("  [yellow](model isn't in LiteLLM's price table: spending can't be tracked, "
+                        "so budgets won't stop the run)[/yellow]")
+    t.add_row("Budget", budget_text)
     t.add_row("Crawl", f"max {max_citations} citers/paper · depth {'unlimited' if max_depth is None else max_depth} · "
               f"OpenAlex fallback {'on' if openalex else 'off'} · "
               f"ePrint recovery {'on' if db.get_setting(conn, 'include_eprint') == '1' else 'off'} · "
@@ -449,7 +509,6 @@ def auto(model: Annotated[Optional[str], typer.Option(help="LiteLLM model string
                   "your verdicts override the LLM's. Ctrl-C stops safely.[/dim]")
     if not yes and not typer.confirm("Start?", default=False):
         raise typer.Exit(0)
-    db.set_setting(conn, "llm_model", model)
 
     # ---------------------------------------------------------------- loop
     round_no = 0
@@ -465,7 +524,9 @@ def auto(model: Annotated[Optional[str], typer.Option(help="LiteLLM model string
         console.print()
         log(f"[b]{title}[/b] after {round_no} round(s): crawled {totals['expanded']} papers; LLM marked "
             f"{totals['relevant']} relevant, {totals['irrelevant']} irrelevant, {totals['unsure']} unsure; "
-            f"spent ${spent:.2f} of ${budget:.2f}.")
+            f"spent ${spent:.2f} this run. Project: {_budget_line(conn)}.")
+        if title != "done":
+            log(message)
         waiting = c["pending"] + c["unsure"]
         if waiting:
             log(f"{waiting} papers are waiting for your review → [b]citecrawl review[/b]")
@@ -509,12 +570,15 @@ def auto(model: Annotated[Optional[str], typer.Option(help="LiteLLM model string
             if not todo and not rows:
                 finish("done", "Nothing left for auto mode; the rest is up to you.")
             if rows:
-                remaining = budget - spent
-                if priced and remaining <= 0:
-                    finish("budget reached", f"Spent ${spent:.2f}. Rerun with a larger --budget to continue.")
+                limits = [x for x in (None if budget is None else budget - spent, _project_remaining(conn))
+                          if x is not None]
+                remaining = min(limits) if limits else None
+                if priced and remaining is not None and remaining <= 0:
+                    finish("budget reached", _budget_stop_message(conn, spent, budget))
                 e = tr.estimate(conn, rows, model, system)
                 log(f"[b]triaging {len(rows)} paper(s)[/b]"
-                    + (f" (est. ${e.cost:.2f}; ${remaining:.2f} of budget left)" if e.cost is not None else ""))
+                    + (f" (est. ${e.cost:.2f}" + (f"; ${remaining:.2f} of budget left)" if remaining is not None else ")")
+                       if e.cost is not None else ""))
 
                 def show(v, i, n):
                     log(f"triage {i}/{n} " + _verdict_line(conn, v))
@@ -524,17 +588,17 @@ def auto(model: Annotated[Optional[str], typer.Option(help="LiteLLM model string
                     log(f"[red]✗ {pid[:8]}: {str(ex)[:120]}[/red]")
 
                 res = tr.run(conn, rows, model, system, mode, concurrency, on_verdict=show, on_error=err,
-                             max_cost=remaining if priced else None)
+                             max_cost=remaining if priced and remaining is not None else None)
                 spent += res.cost
                 for v in res.verdicts:
                     totals[v.label] += 1
                 dedup.sweep(conn)
                 c = db.status_counts(conn)
-                log(f"round {round_no} done · spent ${spent:.2f}/${budget:.2f} · "
+                log(f"round {round_no} done · spent ${spent:.2f} this run · project {_budget_line(conn)} · "
                     f"{c['relevant'] + c['seed']} relevant, {c['irrelevant']} irrelevant, "
                     f"{c['pending'] + c['unsure']} waiting for you, {len(db.to_expand(conn, max_depth))} to crawl next")
                 if res.stopped_for_budget:
-                    finish("budget reached", f"Spent ${spent:.2f}. Rerun with a larger --budget to continue.")
+                    finish("budget reached", _budget_stop_message(conn, spent, budget))
     except KeyboardInterrupt:
         console.print()
         log("[yellow]Stopped by you. Everything so far is saved; run `citecrawl auto` again to continue.[/yellow]")

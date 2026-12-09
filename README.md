@@ -35,7 +35,7 @@ Alternate `crawl` and `review` until `status` says you're done: nothing is left 
 Or let an LLM do the first pass, unattended:
 
 ```sh
-citecrawl topic "A few sentences on what counts as relevant..."
+citecrawl llm-setup                  # topic, total budget, default model
 citecrawl auto                       # loops crawl → LLM triage until only your review is left
 citecrawl review                     # in another terminal, any time; your verdicts win
 ```
@@ -125,22 +125,33 @@ Change a verdict, yours or the LLM's. `review` sends the paper back to your revi
 
 `PAPER` can be an S2 id or the 8-character id prefix shown in `triage`/`auto` output (e.g. `citecrawl relabel 3815339f irrelevant`), a DOI, an arXiv id, or part of the title. If it matches several papers, they're listed with their ids so you can pick one. Seeds can't be relabelled. A paper relabelled `relevant` gets crawled on the next `crawl` or `auto` round.
 
-### `topic [TEXT] [-f FILE]`
-Set the research-topic description the LLM uses to judge relevance. A few sentences about what counts as relevant works best. With no argument, prints the current topic.
+### `llm-setup`
+Set up the LLM features (`triage`, `auto`) for this project. With no options, it asks for each setting in turn; press Enter to keep the current value. Afterwards it shows the settings and how much of the budget is spent.
+
+| option | |
+|---|---|
+| `--topic TEXT` / `--topic-file FILE` | the research-topic description the LLM judges relevance against. A few sentences on what is and isn't relevant works best. |
+| `--budget DOLLARS` | the **project budget**: a total cap on LLM spending across every `triage` and `auto` run. Restarting doesn't reset it. `0` removes it. |
+| `--model M` | the default model, e.g. `anthropic/claude-opus-5-5` (used if none is set), `anthropic/claude-haiku-5-5`, `openai/gpt-5`, `ollama/llama3.1` |
+
+The cost of each LLM verdict is recorded with the verdict, so the spending total is exact for verdicts made after this feature was added. Verdicts from before it count as $0. To see spending per model:
+```sh
+citecrawl sql "SELECT judge, COUNT(*), ROUND(SUM(cost), 2) FROM judgments WHERE judge LIKE 'llm:%' GROUP BY judge"
+```
 
 ### `triage`
 Have an LLM judge pending papers. It works with any model [LiteLLM](https://docs.litellm.ai/docs/providers) supports, including local ones. Put the provider's API key in the usual environment variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …); local Ollama models don't need one.
 
 | option | |
 |---|---|
-| `--model M` | e.g. `anthropic/claude-opus-5-5` (default), `anthropic/claude-haiku-5-5`, `openai/gpt-5`, `ollama/llama3.1`. The model is remembered for the next run. |
+| `--model M` | use a different model for this run only (the default comes from `llm-setup`) |
 | `--mode hybrid` | (default) relevant/irrelevant verdicts are applied, and `unsure` papers go to your review queue |
 | `--mode auto` | `unsure` is recorded as irrelevant, so the crawl only grows through papers the LLM is confident about |
 | `--limit N` | judge at most N papers, in review-queue order |
 | `--concurrency N` | parallel requests (default 4) |
 | `-y`, `--yes` | skip the cost confirmation |
 
-Before running, `triage` shows the number of papers, a token estimate and an estimated cost (from LiteLLM's price table), then asks you to confirm. For about 440 papers the estimate is roughly $3.50 with Claude Opus 5.5, $1.75 with Sonnet 5.5, $0.10 with Haiku 5.5, and $0 with a local Ollama model. Models that reason before answering can cost somewhat more.
+The project budget from `llm-setup` applies: `triage` won't start once it's used up, and it stops partway through if the budget runs out. Before running, `triage` shows the number of papers, a token estimate and an estimated cost (from LiteLLM's price table), then asks you to confirm. For about 440 papers the estimate is roughly $3.50 with Claude Opus 5.5, $1.75 with Sonnet 5.5, $0.10 with Haiku 5.5, and $0 with a local Ollama model. Models that reason before answering can cost somewhat more.
 
 The model sees your topic, the seed titles, and each paper's title, authors, venue, abstract and links to relevant papers. It's told to answer `unsure` whenever it's in doubt. A paper is never sent to the same model twice. Verdicts are saved as they arrive, so Ctrl-C is safe. A bad API key or unknown model stops the run immediately.
 
@@ -153,13 +164,13 @@ You can run `citecrawl review` in another terminal at the same time. Your verdic
 
 | option | |
 |---|---|
-| `--budget DOLLARS` | stop once this run's LLM spending reaches this amount (default $5). The budget applies **per run**: restarting `auto` (after Ctrl-C, or to pick up a code update) starts again from $0, so lower `--budget` by what earlier runs spent if you want an overall cap. Requests already in flight finish, so it can overshoot slightly. A model missing from LiteLLM's price table can't be tracked, and the preflight warns you. |
+| `--budget DOLLARS` | optional extra cap for this run alone. The project budget from `llm-setup` always applies, and whichever runs out first stops the run. Requests already in flight finish, so spending can overshoot by at most `concurrency − 1` requests. If neither budget is set, the preflight warns that nothing limits spending. A model missing from LiteLLM's price table can't be tracked, and the preflight warns about that too. |
 | `--model`, `--mode`, `--concurrency` | as for `triage` |
 | `--max-citations`, `--max-depth`, `--no-openalex` | as for `crawl` |
 | `-y`, `--yes` | skip the confirmation |
 | `--no-notify` | no ping at the end |
 
-It stops when: nothing is left to crawl or triage (**done**; whatever remains is pending or `unsure` papers waiting for you), the budget is reached, Semantic Scholar or the LLM returns an error it can't recover from, or you press Ctrl-C. A paper whose LLM response fails to parse twice is left for you.
+It stops when: nothing is left to crawl or triage (**done**; whatever remains is pending or `unsure` papers waiting for you), a budget is reached, Semantic Scholar or the LLM returns an error it can't recover from, or you press Ctrl-C. A paper whose LLM response fails to parse twice is left for you.
 
 ### `export [-o FILE] [--status S ...]`
 Write papers as CSV. By default it exports seed and relevant papers to stdout. Repeat `--status` to include several statuses. Columns: id, title, authors, year, venue, citation_count, status, depth, doi, url. For other columns (abstract, arxiv_id, …), use `sql … --format csv` on `v_papers`.

@@ -21,6 +21,7 @@ class ExpandResult:
     refs_unresolved: int = 0    # S2-listed references with no S2 record
     refs_recovered: int = 0     # extra references found via the fallback
     refs_title_matched: int = 0 # unresolved references matched to S2 by title
+    refs_eprint_stubs: int = 0  # ePrint references S2 lacks, stored as stubs
 
 
 @dataclass
@@ -56,6 +57,8 @@ def _store_seed(conn: sqlite3.Connection, paper: Paper | None) -> Paper | None:
     db.upsert_paper(conn, paper)
     if db.get_state(conn, paper.id) is None:
         db.insert_state(conn, paper.id, "seed", 0, None)
+        if is_uncrawlable(paper.id):
+            db.mark_expanded(conn, paper.id)
     else:
         db.set_status(conn, paper.id, "seed")
         conn.execute("UPDATE paper_state SET depth = 0 WHERE paper_id = ?", (paper.id,))
@@ -69,6 +72,8 @@ def _record_neighbour(conn, paper: Paper, parent_id: str, depth: int, status: st
     state = db.get_state(conn, paper.id)
     if state is None:
         db.insert_state(conn, paper.id, status, depth, parent_id)
+        if is_uncrawlable(paper.id):
+            db.mark_expanded(conn, paper.id)  # nothing to fetch: counts as crawled
         return status == "pending"
     db.lower_depth(conn, paper.id, depth)
     if state["status"] == "deferred" and status == "pending":
@@ -114,7 +119,8 @@ def _references(conn, source, paper_id: str, res: ExpandResult,
             known = {r.id for r in refs}
             matched = {p.id: p for p in title_matcher(pending).values()
                        if p.id not in known and p.id != paper_id}
-            res.refs_title_matched = len(matched)
+            res.refs_title_matched = sum(not is_uncrawlable(i) for i in matched)
+            res.refs_eprint_stubs = sum(is_uncrawlable(i) for i in matched)
             refs += matched.values()
     return refs
 
@@ -195,13 +201,25 @@ def make_ref_fallback(s2, openalex) -> RefFallback:
     return fallback
 
 
+def is_uncrawlable(paper_id: str) -> bool:
+    from .sources.eprint import is_stub
+    return is_stub(paper_id)
+
+
 def make_title_matcher(s2, eprint_index) -> TitleMatcher:
+    """ePrint-matched references -> S2 papers; ones S2 doesn't have become
+    ePrint stub records (reviewable, not crawlable)."""
+    from .sources.eprint import stub_paper
     from .sources.semantic_scholar import S2Error
     from .title_match import match_titles
 
     def matcher(titles: list[str]):
-        return match_titles(titles, eprint_index.lookup, s2.bulk_search, s2.search_title,
-                            is_retryable_error=lambda e: isinstance(e, S2Error))
+        found = match_titles(titles, eprint_index.lookup, s2.bulk_search, s2.search_title,
+                             is_retryable_error=lambda e: isinstance(e, S2Error))
+        for raw in titles:
+            if raw not in found and (row := eprint_index.entry(raw)) is not None:
+                found[raw] = stub_paper(row["eprint_id"], row["title"], row["authors"])
+        return found
     return matcher
 
 

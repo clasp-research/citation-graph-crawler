@@ -41,6 +41,9 @@ def render_card(conn: sqlite3.Connection, row) -> str:
                 f"({escape(str(orig['venue'] or '?'))}, {orig['year'] or '?'})",
                 "",
             ]
+    if row["id"].startswith("eprint:"):
+        lines += ["[black on cyan] ePrint only [/] Semantic Scholar doesn't have this paper, so its "
+                  "references and citations can't be crawled.", ""]
     lines += [
         f"[b]{escape(row['title'] or '(untitled)')}[/b]",
         f"[i]{escape(', '.join(authors) or 'Unknown authors')}[/i]",

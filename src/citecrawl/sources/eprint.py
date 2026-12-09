@@ -75,16 +75,17 @@ class EprintIndex:
     key, then a fuzzy match among titles sharing the key's first 12 characters."""
 
     def __init__(self, conn: sqlite3.Connection):
-        self.by_key: dict[str, str] = {}
-        self.buckets: dict[str, list[tuple[str, str]]] = {}
-        for row in conn.execute("SELECT title, title_key FROM eprint_titles"):
-            self.by_key[row["title_key"]] = row["title"]
-            self.buckets.setdefault(row["title_key"][:12], []).append((row["title_key"], row["title"]))
+        self.by_key: dict[str, sqlite3.Row] = {}
+        self.buckets: dict[str, list[sqlite3.Row]] = {}
+        for row in conn.execute("SELECT eprint_id, title, authors, title_key FROM eprint_titles"):
+            self.by_key[row["title_key"]] = row
+            self.buckets.setdefault(row["title_key"][:12], []).append(row)
 
     def __len__(self) -> int:
         return len(self.by_key)
 
-    def lookup(self, raw: str) -> str | None:
+    def entry(self, raw: str) -> sqlite3.Row | None:
+        """The listing row (eprint_id, title, authors) a reference string matches."""
         from difflib import SequenceMatcher
 
         from ..title_match import ACCEPT_RATIO, strip_prefix
@@ -94,11 +95,47 @@ class EprintIndex:
         if k in self.by_key:
             return self.by_key[k]
         best, best_ratio = None, ACCEPT_RATIO
-        for cand_key, title in self.buckets.get(k[:12], ()):
-            r = SequenceMatcher(None, k, cand_key).ratio()
+        for row in self.buckets.get(k[:12], ()):
+            r = SequenceMatcher(None, k, row["title_key"]).ratio()
             if r >= best_ratio:
-                best, best_ratio = title, r
+                best, best_ratio = row, r
         return best
+
+    def lookup(self, raw: str) -> str | None:
+        row = self.entry(raw)
+        return row["title"] if row else None
+
+
+# ------------------------------------------------------------------ stubs for papers S2 lacks
+
+STUB_PREFIX = "eprint:"
+VENUE = "IACR Cryptology ePrint Archive"
+
+
+def is_stub(paper_id: str) -> bool:
+    return paper_id.startswith(STUB_PREFIX)
+
+
+def split_authors(authors: str | None) -> list[str]:
+    """'A, B, and C' / 'A and B' -> ['A', 'B', 'C']"""
+    if not authors:
+        return []
+    parts = re.split(r",\s*(?:and\s+)?|\s+and\s+", authors)
+    return [p.strip() for p in parts if p.strip()]
+
+
+def stub_paper(eprint_id: str, title: str, authors: str | None):
+    """A paper record for an ePrint paper Semantic Scholar doesn't have. It can be
+    reviewed and exported, but not crawled (its references/citations come from S2)."""
+    from ..models import Paper
+    return Paper(id=STUB_PREFIX + eprint_id, title=title, authors=split_authors(authors),
+                 year=int(eprint_id.split("/")[0]), venue=VENUE,
+                 url=f"https://eprint.iacr.org/{eprint_id}")
+
+
+def stub_for_id(conn: sqlite3.Connection, eprint_id: str):
+    row = conn.execute("SELECT title, authors FROM eprint_titles WHERE eprint_id = ?", (eprint_id,)).fetchone()
+    return stub_paper(eprint_id, row["title"], row["authors"]) if row else None
 
 
 # ------------------------------------------------------------------ ePrint ids as seeds

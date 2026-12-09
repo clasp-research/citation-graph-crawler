@@ -39,7 +39,9 @@ def _expansion_summary(e, openalex: bool = True) -> str:
     elif (e.refs_elided or e.refs_unresolved) and openalex:
         notes.append("OpenAlex found nothing extra")
     if getattr(e, "refs_title_matched", 0):
-        notes.append(f"[green]+{e.refs_title_matched} by title[/green]")
+        notes.append(f"[green]+{e.refs_title_matched} via ePrint titles[/green]")
+    if getattr(e, "refs_eprint_stubs", 0):
+        notes.append(f"[green]+{e.refs_eprint_stubs} ePrint-only (not on S2; can't be crawled)[/green]")
     note = f" [yellow]({'; '.join(notes)})[/yellow]" if notes else ""
     msg = f"{e.references} refs{note}, {e.citations} citers → {e.new_pending} new to review"
     if e.deferred:
@@ -138,11 +140,14 @@ def seed(ids: Annotated[Optional[list[str]], typer.Argument(help="DOIs, arXiv id
             console.print(f"ePrint support is on: {n:,} ePrint titles stored.")
         by_eid = eprint.resolve_ids(conn, src, list(dict.fromkeys(eprint_ids.values())))
         for ident, eid in eprint_ids.items():
-            results[ident] = crawler._store_seed(conn, by_eid.get(eid))
+            paper = by_eid.get(eid)
+            if paper is None and (stub := eprint.stub_for_id(conn, eid)) is not None:
+                paper = stub
+                console.print(f"[yellow]ePrint {eid} isn't on Semantic Scholar, so it's added as an ePrint-only "
+                              "seed: its references and citations can't be crawled.[/yellow]")
+            results[ident] = crawler._store_seed(conn, paper)
             if results[ident] is None:
-                title = eprint.title_for(conn, eid)
-                notes[ident] = (f"ePrint {eid} is “{title}”, but Semantic Scholar has no paper with that title"
-                                if title else f"no ePrint paper {eid} in the listing")
+                notes[ident] = f"no ePrint paper {eid} in the listing"
     others = [i for i in idents if i not in results and not eprint.parse_eprint_id(i)]
     if others:
         results.update(zip(others, crawler.add_seeds(conn, src, others)))

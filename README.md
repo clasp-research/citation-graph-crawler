@@ -73,6 +73,8 @@ The references still missing after that usually have no DOI. Many are IACR ePrin
 1. checks the string against the [IACR ePrint](https://eprint.iacr.org) title listing, stored locally in the project, ignoring spacing, case and punctuation (S2's text for these references is often mangled, e.g. `2022. Nova:Recursivezero-knowledge arguments…`). The listing is one ~7 MB download (about a second), refreshed automatically when it's over a week old. Only titles and authors are used, never PDFs.
 2. searches S2 for the clean ePrint titles, many per request, then looks up any not found that way one at a time.
 
+If an ePrint paper isn't on S2 at all, it's stored as an **ePrint-only** paper with an id like `eprint:2024/1066`, using the title, authors and year from the listing. It goes through review like any other paper (its card has an "ePrint only" banner), but it counts as already crawled, because its references and citations would have to come from S2. ePrint seeds that S2 lacks are stored the same way, with a warning.
+
 A reference that has no DOI, isn't found through OpenAlex, and doesn't match an ePrint title is dropped. Those are mostly repos, websites and news articles. A match is accepted only if S2's title agrees with the ePrint title once spacing, case and punctuation are ignored.
 
 **Caching.** Every API response is saved in the project database, so re-runs, resuming after Ctrl-C or a crash, and `--refetch-refs` only send requests for new work.

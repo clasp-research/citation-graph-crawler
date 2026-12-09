@@ -36,7 +36,7 @@ def build_graph(conn: sqlite3.Connection, hub_min: int = 3) -> dict:
     refs: dict[str, set[str]] = defaultdict(set)
     neighbours: dict[str, set[str]] = defaultdict(set)
     cited_by_core: Counter[str] = Counter()
-    for citing, cited in conn.execute("SELECT citing_id, cited_id FROM edges"):
+    for citing, cited in conn.execute("SELECT citing_id, cited_id FROM canon_edges"):
         refs[citing].add(cited)
         neighbours[citing].add(cited)
         neighbours[cited].add(citing)
@@ -87,7 +87,7 @@ def build_graph(conn: sqlite3.Connection, hub_min: int = 3) -> dict:
     shown = {n["id"] for n in nodes}
     seen = set()
     edges = []
-    for citing, cited in conn.execute("SELECT citing_id, cited_id FROM edges"):
+    for citing, cited in conn.execute("SELECT citing_id, cited_id FROM canon_edges"):
         if citing in shown and cited in shown and citing != cited:
             key = tuple(sorted((citing, cited)))
             if key not in seen:

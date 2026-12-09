@@ -15,6 +15,8 @@ import unicodedata
 from collections import Counter, defaultdict
 from typing import Iterable
 
+from . import db
+
 DECIDED = ("seed", "relevant", "irrelevant")
 OPEN = ("pending", "deferred")
 
@@ -102,15 +104,12 @@ def sweep(conn: sqlite3.Connection, decided_ids: Iterable[str] | None = None) ->
             canon = decided[i]
             kind = match(cand, canon)
             if kind == "confirmed":
-                conn.execute(
-                    "UPDATE paper_state SET status = 'duplicate', duplicate_of = ?, "
-                    "possible_duplicate_of = NULL, depth = MIN(depth, ?) WHERE paper_id = ?",
-                    (canon["id"], canon["depth"], cand["id"]),
-                )
+                keep, dup = preferred(cand, canon)
+                db.merge(conn, keep["id"], dup["id"], reason="confirmed")
                 marked += 1
                 possible = None
                 break
-            if kind == "possible" and possible is None:
+            if kind == "possible" and possible is None and not db.is_not_duplicate(conn, cand["id"], canon["id"]):
                 possible = canon["id"]
         if possible and cand["possible_duplicate_of"] is None:
             conn.execute("UPDATE paper_state SET possible_duplicate_of = ? WHERE paper_id = ?",
@@ -123,8 +122,10 @@ def _demote_unconfirmed(conn: sqlite3.Connection) -> None:
     """Older versions hid heuristic matches; put those back in the review queue
     with a warning instead."""
     rows = conn.execute(
-        "SELECT s.paper_id, s.duplicate_of FROM paper_state s WHERE s.status = 'duplicate'"
+        "SELECT s.paper_id, s.duplicate_of FROM paper_state s WHERE s.status = 'duplicate' "
+        "AND NOT EXISTS (SELECT 1 FROM merges m WHERE m.dup_id = s.paper_id AND m.reason = 'human')"
     ).fetchall()
+    changed = False
     for r in rows:
         a = conn.execute("SELECT * FROM papers WHERE id = ?", (r["paper_id"],)).fetchone()
         b = conn.execute("SELECT * FROM papers WHERE id = ?", (r["duplicate_of"],)).fetchone()
@@ -134,3 +135,56 @@ def _demote_unconfirmed(conn: sqlite3.Connection) -> None:
                 "duplicate_of = NULL WHERE paper_id = ?",
                 (r["paper_id"],),
             )
+            conn.execute("DELETE FROM merges WHERE dup_id = ?", (r["paper_id"],))
+            changed = True
+    if changed:
+        db.rebuild_canon_edges(conn)
+
+
+# ------------------------------------------------------------------ choosing / finding duplicates
+
+PREPRINT_VENUES = re.compile(r"arxiv|corr|eprint|preprint|biorxiv|medrxiv|ssrn", re.I)
+
+
+def preferred(a: sqlite3.Row, b: sqlite3.Row) -> tuple[sqlite3.Row, sqlite3.Row]:
+    """(keep, dup): keep the seed if there is one, else the published version over
+    a preprint, else the newer one, else the more cited, else the one already decided."""
+    def key(r):
+        venue = r["venue"] or ""
+        published = bool(r["doi"]) and not PREPRINT_VENUES.search(venue) and not r["id"].startswith("eprint:")
+        return (r["status"] == "seed", published, r["year"] or 0, r["citation_count"] or 0,
+                db.STRENGTH.get(r["status"], 0), r["id"])
+    return (a, b) if key(a) >= key(b) else (b, a)
+
+
+SUSPECT_STATUSES = ("seed", "relevant", "unsure", "irrelevant", "pending")
+
+
+def find_suspects(conn: sqlite3.Connection) -> list[tuple[sqlite3.Row, sqlite3.Row]]:
+    """Likely-duplicate pairs among non-deferred papers that haven't been merged or
+    ruled out, most important first (pairs involving seed/relevant papers)."""
+    rows = _rows(conn, SUSPECT_STATUSES)
+    by_id = {r["id"]: r for r in rows}
+    index: dict[str, list[int]] = defaultdict(list)
+    for i, r in enumerate(rows):
+        for t in title_tokens(r["title"]):
+            index[t].append(i)
+    pairs: dict[tuple[str, str], tuple] = {}
+    for i, r in enumerate(rows):
+        hits: Counter[int] = Counter()
+        for t in title_tokens(r["title"]):
+            for j in index.get(t, ()):
+                if j > i:
+                    hits[j] += 1
+        for j, _ in hits.most_common(5):
+            other = rows[j]
+            if match(r, other) and not db.is_not_duplicate(conn, r["id"], other["id"]):
+                pairs[tuple(sorted((r["id"], other["id"])))] = (r, other)
+    # flagged possibles too (e.g. against papers outside SUSPECT_STATUSES)
+    for r in rows:
+        other_id = r["possible_duplicate_of"]
+        if other_id and other_id in by_id and not db.is_not_duplicate(conn, r["id"], other_id):
+            pairs.setdefault(tuple(sorted((r["id"], other_id))), (r, by_id[other_id]))
+    rank = {"seed": 0, "relevant": 1, "unsure": 2, "pending": 3, "irrelevant": 4}
+    return sorted(pairs.values(), key=lambda p: (min(rank[p[0]["status"]], rank[p[1]["status"]]),
+                                                 p[0]["title"] or ""))

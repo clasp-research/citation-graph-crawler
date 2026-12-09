@@ -36,7 +36,7 @@ def render_card(conn: sqlite3.Connection, row) -> str:
         orig = db.get_paper(conn, row["possible_duplicate_of"])
         if orig is not None:
             lines += [
-                f"[black on yellow] ⚠ POSSIBLE DUPLICATE [/] of the {orig['status']} paper "
+                f"[black on yellow] ⚠ POSSIBLE DUPLICATE [/] (press [b]d[/b] to merge) of the {orig['status']} paper "
                 f"[b]{escape(orig['title'] or '(untitled)')}[/b] "
                 f"({escape(str(orig['venue'] or '?'))}, {orig['year'] or '?'})",
                 "",
@@ -85,6 +85,7 @@ class ReviewApp(App):
         Binding("s,right", "skip", "Skip for now", key_display="s/→"),
         Binding("z,left", "undo", "Undo", key_display="z/←"),
         Binding("o", "open", "Open"),
+        Binding("d", "merge_duplicate", "Merge duplicate"),
         Binding("q", "quit", "Quit"),
     ]
 
@@ -165,6 +166,21 @@ class ReviewApp(App):
         pid = self.history.pop()
         db.undo_last_judgment(self.conn, pid)
         self.show(db.get_paper(self.conn, pid))
+
+    def action_merge_duplicate(self) -> None:
+        from .. import dedup
+        if self.current is None or not self.current["possible_duplicate_of"]:
+            self.notify("This paper isn't flagged as a possible duplicate.")
+            return
+        other = db.get_paper(self.conn, self.current["possible_duplicate_of"])
+        if other is None:
+            return
+        keep, dup = dedup.preferred(self.current, other)
+        kept = db.merge(self.conn, keep["id"], dup["id"])
+        title = (db.get_paper(self.conn, kept)["title"] or "")[:60]
+        self.notify(f"Merged: kept “{title}” ({db.get_state(self.conn, kept)['status']})")
+        self.skipped.discard(self.current["id"])
+        self.load_next()
 
     def action_open(self) -> None:
         if self.current is not None:

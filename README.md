@@ -51,7 +51,7 @@ citecrawl review                     # in another terminal, any time; your verdi
 | `relevant` / `irrelevant` | your verdict, or the LLM's |
 | `unsure` | the LLM couldn't decide; waiting for your review |
 | `deferred` | cut by `--max-citations`; not queued for review |
-| `duplicate` | same DOI/arXiv id as a paper you've already decided on; hidden |
+| `duplicate` | merged into another record of the same paper; hidden |
 
 **Crawling** fetches the references and citations of every seed and relevant paper that hasn't been crawled yet. New papers become `pending`. A paper that's already in the project keeps its status, but its new citation links are still recorded.
 
@@ -59,9 +59,14 @@ citecrawl review                     # in another terminal, any time; your verdi
 
 **Your verdict always wins.** Every verdict is saved with who made it (`human`, `llm:<model>`). A human verdict overrides any LLM verdict, and earlier verdicts stay in the history.
 
-**Duplicates.** Semantic Scholar sometimes stores a preprint and its published version as separate papers. Each new paper is compared against the papers you've already decided on:
-- **Confirmed duplicate** (same DOI or arXiv id): marked `duplicate` and hidden from review. If the original is a seed or relevant paper, the duplicate is still crawled, because people often cite the preprint.
-- **Possible duplicate** (similar title plus shared authors within 2 years, or an identical title): stays in the review queue with a yellow ⚠ banner naming the paper it may duplicate.
+**Duplicates.** Semantic Scholar sometimes stores a preprint and its published version as separate papers. You can **merge** two records into one. The merged paper's citation links include both versions' (a paper citing either version counts once), its empty fields (abstract, DOI, …) are filled from the other record, and the stronger verdict of the two wins: a seed always wins, a human verdict beats an LLM one, and otherwise relevant > unsure > irrelevant > pending. The merged-away record gets the status `duplicate` and disappears from review, the graph and counts. The raw citation data is never rewritten; merges are recorded separately.
+
+Which record is kept, by default: the seed, else the published version (DOI, non-preprint venue) over a preprint, else the newer one, else the more cited one.
+
+Three ways duplicates get merged:
+- **Automatically**, when two records share a DOI or arXiv id.
+- **In review:** a paper that looks like a duplicate of one you've already decided on (similar title plus shared authors within 2 years, or an identical title) shows a yellow ⚠ banner naming it. Press `d` to merge them.
+- **`citecrawl duplicates`** goes through every suspected pair in the project, including pairs you've *both* already judged. It shows both records and asks: merge (`y`), merge but keep the other one (`s`), not duplicates (`n`, remembered so you aren't asked again), or decide later (`l`).
 
 **Missing references.** Semantic Scholar's reference lists have gaps:
 - Some publishers (IEEE, for example) withhold reference lists entirely.
@@ -112,6 +117,7 @@ Open the review screen in the terminal. It shows papers that are `pending` or th
 | `n` / ↓ | not relevant |
 | `s` / → | skip for now (skipped papers come back once you've been through the rest) |
 | `z` / ← | undo |
+| `d` | merge into the paper the ⚠ banner names (only shown for suspected duplicates) |
 | `o` | open the paper in your browser |
 | `q` | quit (every verdict is already saved) |
 
@@ -119,6 +125,9 @@ The on-screen buttons work with the mouse. Scroll long abstracts with the mouse 
 
 ### `status`
 Show paper counts by status, how many seed/relevant papers still need crawling ("to crawl"), and when you last crawled and reviewed, followed by numbered next steps.
+
+### `duplicates`
+Go through suspected duplicate pairs one by one and merge them; see **Duplicates** above.
 
 ### `relabel PAPER relevant|irrelevant|review`
 Change a verdict, yours or the LLM's. `review` sends the paper back to your review queue. The LLM can't override that; it waits for your verdict.
@@ -186,7 +195,7 @@ Explore the citation graph in your browser: which papers your relevant papers le
 Write papers as CSV. By default it exports seed and relevant papers to stdout. Repeat `--status` to include several statuses. Columns: id, title, authors, year, venue, citation_count, status, depth, doi, url. For other columns (abstract, arxiv_id, …), use `sql … --format csv` on `v_papers`.
 
 ### `sql QUERY | -f FILE [--format table|csv|json]`
-Run a read-only SQL query against the project. Writes are rejected. You can query the tables (`papers`, `edges`, `judgments`, `paper_state`, `settings`) or these views:
+Run a read-only SQL query against the project. Writes are rejected. You can query the tables (`papers`, `edges`, `canon_edges`, `merges`, `judgments`, `paper_state`, `settings`) or these views:
 
 | view | contents |
 |---|---|

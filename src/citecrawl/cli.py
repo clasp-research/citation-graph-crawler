@@ -1,6 +1,7 @@
 """Command-line entry point."""
 from __future__ import annotations
 
+import json
 import os
 import time
 from pathlib import Path
@@ -251,7 +252,7 @@ def _print_status(conn, path: Path | None = None):
         "irrelevant": "marked not relevant (by you or the LLM)",
         "unsure": "LLM unsure; waiting for your review",
         "deferred": "cut by --max-citations (not queued)",
-        "duplicate": "same DOI/arXiv id as a decided paper (hidden)",
+        "duplicate": "merged into another record of the same paper (hidden)",
     }
     shown = [s for s in db.STATUSES if c[s] or s in ("seed", "pending", "relevant", "irrelevant")]
     for i, s in enumerate(shown):
@@ -611,6 +612,58 @@ def auto(model: Annotated[Optional[str], typer.Option(help="LiteLLM model string
     except Exception as ex:
         log(f"[red]LLM error ({type(ex).__name__}):[/red] {str(ex)[:500]}")
         finish("stopped on an error", "LLM error; see the terminal.", 2)
+
+
+def _paper_block(r, label: str) -> str:
+    from rich.markup import escape
+    authors = [escape(x) for x in (json.loads(r["authors_json"]) if r["authors_json"] else [])]
+    authors_s = ", ".join(authors[:4]) + (", et al." if len(authors) > 4 else "")
+    lines = [f"[b]{label}[/b]  [dim]\\[{r['id'][:8]}][/dim] {r['status']}",
+             f"  [b]{escape(r['title'] or '(untitled)')}[/b]",
+             f"  {authors_s or 'Unknown authors'}",
+             "  " + " · ".join(escape(str(x)) for x in (r["venue"], r["year"],
+                                               f"doi {r['doi']}" if r["doi"] else None,
+                                               f"{r['citation_count']} citations" if r["citation_count"] is not None else None)
+                                if x)]
+    return "\n".join(lines)
+
+
+@app.command()
+def duplicates(db_path: DbOpt = DEFAULT_DB):
+    """Go through suspected duplicate papers and merge the ones that are the same work."""
+    conn = open_db(db_path)
+    pairs = dedup.find_suspects(conn)
+    if not pairs:
+        console.print("No suspected duplicates.")
+        return
+    console.print(f"{len(pairs)} suspected duplicate pair(s). Merging keeps one record: its citations "
+                  "include the other's, and the stronger verdict of the two wins.\n")
+    merged = 0
+    for i, (a, b) in enumerate(pairs, 1):
+        a, b = db.get_paper(conn, db.canonical(conn, a["id"])), db.get_paper(conn, db.canonical(conn, b["id"]))
+        if a["id"] == b["id"]:
+            continue  # already merged earlier in this session
+        keep, dup = dedup.preferred(a, b)
+        console.rule(f"{i}/{len(pairs)}")
+        console.print(_paper_block(keep, "Keep") + "\n\n" + _paper_block(dup, "Merge into it"))
+        choice = ""
+        while choice not in ("y", "s", "n", "l", "q"):
+            choice = typer.prompt("\n[y] merge  [s] merge, but keep the other one  [n] not duplicates  "
+                                  "[l] decide later  [q] quit", default="l").strip().lower()[:1]
+        if choice == "q":
+            break
+        if choice == "l":
+            continue
+        if choice == "n":
+            db.mark_not_duplicates(conn, keep["id"], dup["id"])
+            continue
+        if choice == "s":
+            keep, dup = dup, keep
+        kept = db.merge(conn, keep["id"], dup["id"])
+        merged += 1
+        console.print(f"[green]Merged.[/green] Kept [dim]{kept[:8]}[/dim], now "
+                      f"{db.get_state(conn, kept)['status']}.")
+    console.print(f"\nMerged {merged} pair(s).")
 
 
 @app.command()

@@ -723,6 +723,33 @@ def sql(query: Annotated[Optional[str], typer.Argument(help="SQL to run (read-on
         console.print(f"[dim]{len(rows)} row{'s' if len(rows) != 1 else ''}[/dim]")
 
 
+@app.command()
+def graph(output: Annotated[Optional[Path], typer.Option("--output", "-o", help="Write a standalone HTML file instead of starting the local server (for sharing).")] = None,
+          hub_min: Annotated[int, typer.Option(help="Show non-relevant papers cited by at least this many relevant papers as hubs.")] = 3,
+          port: Annotated[int, typer.Option(help="Port for the local server (default: any free port).")] = 0,
+          open_browser: Annotated[bool, typer.Option("--open/--no-open", help="Open the page in your browser.")] = True,
+          db_path: DbOpt = DEFAULT_DB):
+    """Explore the citation graph in your browser: important papers and clusters of related work."""
+    from .web import server
+    conn = open_db(db_path)
+    if output:
+        output.write_text(server.standalone_graph_html(conn, hub_min), encoding="utf-8")
+        console.print(f"Wrote [b]{output}[/b]. It opens in any browser (it loads Cytoscape.js from cdnjs).")
+        if open_browser:
+            import webbrowser
+            webbrowser.open(output.resolve().as_uri())
+        return
+    conn.close()
+
+    def ready(url):
+        console.print(f"Graph explorer at [b]{url}[/b] (only reachable from this computer). "
+                      "Refresh the page to pick up new verdicts. Ctrl-C to stop.")
+    try:
+        server.serve(db_path, hub_min, port, open_browser, on_ready=ready)
+    except KeyboardInterrupt:
+        console.print("\nStopped.")
+
+
 def main():
     from .sources.semantic_scholar import S2Error
     try:

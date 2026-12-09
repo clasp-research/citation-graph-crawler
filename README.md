@@ -172,6 +172,16 @@ You can run `citecrawl review` in another terminal at the same time. Your verdic
 
 It stops when: nothing is left to crawl or triage (**done**; whatever remains is pending or `unsure` papers waiting for you), a budget is reached, Semantic Scholar or the LLM returns an error it can't recover from, or you press Ctrl-C. A paper whose LLM response fails to parse twice is left for you.
 
+### `graph [-o FILE]`
+Explore the citation graph in your browser: which papers your relevant papers lean on, and how the relevant papers group into lines of work. `citecrawl graph` starts a small local server (reachable only from this computer) and opens the page. Refresh the page to pick up new verdicts; Ctrl-C stops the server. `-o graph.html` writes a standalone file with the data embedded instead, for sharing.
+
+- **Which papers appear:** your seed and relevant papers, plus **hubs**: papers you haven't marked relevant that at least 3 relevant papers cite (`--hub-min N`). Hubs are drawn hollow; they're the important papers you may have missed or set aside. A toggle adds pending and unsure papers.
+- **Size:** how many of your relevant papers cite the paper (not its overall citation count).
+- **Color = cluster:** relevant papers are grouped by how much they cite the same works (bibliographic coupling) plus direct citations, using Louvain community detection. Hubs take the cluster of the relevant papers citing them. The legend names each cluster by its most-cited paper and a few distinctive title words; click a cluster to highlight it.
+- **Most cited by your relevant papers:** a ranked list beside the graph. Hollow entries are papers you haven't marked relevant.
+- **Hover** a paper for its title, authors and year. **Click** it for the full details (abstract, venue, status, cluster, links) and its neighbours among your relevant papers.
+- Edges are citation links, drawn undirected. The layout is computed in Python, so it's the same every time and doesn't move when you change which papers are shown. The page loads Cytoscape.js from cdnjs, so it needs internet access.
+
 ### `export [-o FILE] [--status S ...]`
 Write papers as CSV. By default it exports seed and relevant papers to stdout. Repeat `--status` to include several statuses. Columns: id, title, authors, year, venue, citation_count, status, depth, doi, url. For other columns (abstract, arxiv_id, …), use `sql … --format csv` on `v_papers`.
 

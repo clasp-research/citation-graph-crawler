@@ -69,7 +69,7 @@ citecrawl review                     # in another terminal, any time; your verdi
 
 When this happens, `crawl` fetches the paper's reference list from OpenAlex by DOI and converts the DOIs to S2 papers with one batch request. The crawl output shows what happened, e.g. `27 refs (publisher withholds refs from S2; +27 via OpenAlex)`.
 
-The references still missing after that usually have no DOI. Many are IACR ePrint-only papers, which S2 can't look up by ePrint ID. **Title matching** recovers those. You turn it on per project with `citecrawl init --match-titles`; after that, `crawl` and `auto` use it automatically. For each unmatched reference string, it:
+The references still missing after that usually have no DOI. Many are IACR ePrint-only papers, which S2 can't look up by ePrint ID. **ePrint recovery** finds those. You turn it on per project with `citecrawl init --include-eprint`; after that, `crawl` and `auto` use it automatically. For each unmatched reference string, it:
 1. checks the string against the [IACR ePrint](https://eprint.iacr.org) title listing, stored locally in the project, ignoring spacing, case and punctuation (S2's text for these references is often mangled, e.g. `2022. Nova:Recursivezero-knowledge arguments…`). The listing is one ~7 MB download (about a second), refreshed automatically when it's over a week old. Only titles and authors are used, never PDFs.
 2. searches S2 for the clean ePrint titles, many per request, then looks up any not found that way one at a time.
 
@@ -81,8 +81,8 @@ A reference that has no DOI, isn't found through OpenAlex, and doesn't match an 
 
 Every command accepts `--db PATH` to choose a project file. You can also set `CITECRAWL_DB`. The default is `./citecrawl.db`.
 
-### `init [PATH] [--match-titles]`
-Create a project database. `--match-titles` turns on title matching for the project (see **Missing references** above) and downloads the ePrint title listing. You can run `init --match-titles` on an existing project to turn it on there; nothing else in the project changes. `status` shows the listing's size and age.
+### `init [PATH] [--include-eprint]`
+Create a project database. `--include-eprint` turns on ePrint recovery for the project (see **Missing references** above) and downloads the ePrint title listing. You can run `init --include-eprint` on an existing project to turn it on there; nothing else in the project changes. `status` shows the listing's size and age.
 
 ### `seed [IDS...] [-f FILE]`
 Add starter papers. An identifier can be a DOI (`10.…`, or a doi.org URL), an arXiv id (`arXiv:1706.03762`, `1706.03762`, or an arxiv.org URL), a Semantic Scholar id or URL, or a title. `-f` reads one identifier per line (lines starting with `#` are ignored). DOI, arXiv and S2 ids are looked up in a single batch request; titles take one request each.
@@ -95,7 +95,7 @@ Fetch references and citations for every seed and relevant paper that hasn't bee
 | `--max-citations N` | keep at most N citing papers per paper (default 500). The rest become `deferred`. Citers are ranked by how many relevant papers they're linked to, then by citation count. S2 returns at most ~10,000 citers for any paper. |
 | `--include-deferred` | move all deferred papers into the review queue |
 | `--max-depth D` | don't crawl papers more than D hops from a seed |
-| `--refetch-refs` | also re-check papers that were already crawled, for example to pick up the OpenAlex fallback or title matching |
+| `--refetch-refs` | also re-check papers that were already crawled, for example to pick up the OpenAlex fallback or ePrint recovery |
 | `--no-openalex` | don't fill gaps from OpenAlex |
 | `--no-notify` | no terminal bell or desktop notification when a crawl longer than 10 seconds finishes or fails |
 

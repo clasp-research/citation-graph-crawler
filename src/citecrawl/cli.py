@@ -58,9 +58,9 @@ def _verdict_line(conn, v) -> str:
 
 
 def _title_matcher(conn, src, log):
-    """The project's title matcher if `init --match-titles` turned it on, refreshing
+    """The project's title matcher if `init --include-eprint` turned it on, refreshing
     the ePrint listing first when it's over a week old."""
-    if db.get_setting(conn, "match_titles") != "1":
+    if db.get_setting(conn, "include_eprint") != "1":
         return None
     from .sources import eprint
     if eprint.is_stale(conn):
@@ -81,20 +81,20 @@ def source(conn, on_wait=None):
 
 @app.command()
 def init(path: Annotated[Path, typer.Argument()] = DEFAULT_DB,
-         match_titles: Annotated[bool, typer.Option(help="Turn on title matching for references S2 can't link (e.g. IACR ePrint papers). Downloads the ePrint title listing (~7 MB, one request). Can be run on an existing project.")] = False):
+         include_eprint: Annotated[bool, typer.Option("--include-eprint", help="Recover IACR ePrint papers that S2 lists without a link, by matching against the ePrint title listing (~7 MB download, one request). Can be run on an existing project.")] = False):
     """Create a new project database (or change settings on an existing one)."""
     existed = path.exists()
     conn = open_db(path, must_exist=False)
-    if existed and not match_titles:
+    if existed and not include_eprint:
         console.print(f"{path} already exists; leaving it as is.")
     elif not existed:
         console.print(f"Initialized [b]{path}[/b].")
-    if match_titles:
+    if include_eprint:
         from .sources import eprint
         console.print("Downloading the IACR ePrint title listing…")
         n = eprint.refresh(conn)
-        db.set_setting(conn, "match_titles", "1")
-        console.print(f"Title matching is on: {n:,} ePrint titles stored. "
+        db.set_setting(conn, "include_eprint", "1")
+        console.print(f"ePrint recovery is on: {n:,} ePrint titles stored. "
                       "`crawl` and `auto` will use it automatically and refresh it weekly.")
     if not existed:
         nxt = "citecrawl seed <DOI|arXiv id|title> ..." if path == DEFAULT_DB else f"citecrawl seed --db {path} <DOI|arXiv id|title> ..."
@@ -227,7 +227,7 @@ def _print_status(conn, path: Path | None = None):
     last_review = conn.execute(
         "SELECT MAX(created_at) t FROM judgments WHERE judge = 'human'").fetchone()["t"]
     extra = ""
-    if db.get_setting(conn, "match_titles") == "1":
+    if db.get_setting(conn, "include_eprint") == "1":
         from .sources import eprint
         extra = f" · ePrint listing: {eprint.count(conn):,} titles, updated {_ago(db.get_setting(conn, 'eprint_fetched_at'))}"
     console.print(f"[dim]Last crawl: {_ago(last_crawl)} · last review: {_ago(last_review)}{extra}[/dim]\n")
@@ -400,7 +400,7 @@ def auto(model: Annotated[Optional[str], typer.Option(help="LiteLLM model string
               "  [yellow](model isn't in LiteLLM's price table: spending can't be tracked, so the budget won't stop the run)[/yellow]"))
     t.add_row("Crawl", f"max {max_citations} citers/paper · depth {'unlimited' if max_depth is None else max_depth} · "
               f"OpenAlex fallback {'on' if openalex else 'off'} · "
-              f"title matching {'on' if db.get_setting(conn, 'match_titles') == '1' else 'off'} · "
+              f"ePrint recovery {'on' if db.get_setting(conn, 'include_eprint') == '1' else 'off'} · "
               f"S2 API key {'set' if os.environ.get('S2_API_KEY') else '[yellow]not set (slow)[/yellow]'}")
     now_line = f"{to_crawl_now} papers to crawl, {len(pending_now)} pending papers to triage"
     if est is not None and est.cost is not None:

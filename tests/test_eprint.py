@@ -74,7 +74,7 @@ def test_eprint_titles_drive_s2_search(indexed):
     assert queries == ['"A Zero Knowledge Sumcheck and its Applications"']  # clean ePrint title used
 
 
-def test_init_match_titles_on_existing_project(tmp_path, monkeypatch):
+def test_init_include_eprint_on_existing_project(tmp_path, monkeypatch):
     path = tmp_path / "p.db"
     db.connect(path).close()
     calls = []
@@ -84,20 +84,20 @@ def test_init_match_titles_on_existing_project(tmp_path, monkeypatch):
         db.set_setting(conn, "eprint_fetched_at", db.now())
         return 28932
     monkeypatch.setattr(eprint, "refresh", fake_refresh)
-    r = CliRunner().invoke(app, ["init", str(path), "--match-titles"])
+    r = CliRunner().invoke(app, ["init", str(path), "--include-eprint"])
     assert r.exit_code == 0 and "28,932" in r.output and calls == [1]
     conn = db.connect(path)
-    assert db.get_setting(conn, "match_titles") == "1"
+    assert db.get_setting(conn, "include_eprint") == "1"
     r = CliRunner().invoke(app, ["status", "--db", str(path)])
     assert "ePrint listing" in r.output
 
 
 def test_stale_listing_is_refreshed_before_crawl(conn, monkeypatch):
     from citecrawl import cli
-    db.set_setting(conn, "match_titles", "1")
+    db.set_setting(conn, "include_eprint", "1")
     db.set_setting(conn, "eprint_fetched_at", "2020-01-01T00:00:00+00:00")
     calls = []
     monkeypatch.setattr(eprint, "refresh", lambda c, client=None: calls.append(1) or 5)
     assert cli._title_matcher(conn, object(), lambda m: None) is not None and calls == [1]
-    db.set_setting(conn, "match_titles", None)
+    db.set_setting(conn, "include_eprint", None)
     assert cli._title_matcher(conn, object(), lambda m: None) is None

@@ -400,6 +400,7 @@ def auto(model: Annotated[Optional[str], typer.Option(help="LiteLLM model string
               "  [yellow](model isn't in LiteLLM's price table: spending can't be tracked, so the budget won't stop the run)[/yellow]"))
     t.add_row("Crawl", f"max {max_citations} citers/paper · depth {'unlimited' if max_depth is None else max_depth} · "
               f"OpenAlex fallback {'on' if openalex else 'off'} · "
+              f"title matching {'on' if db.get_setting(conn, 'match_titles') == '1' else 'off'} · "
               f"S2 API key {'set' if os.environ.get('S2_API_KEY') else '[yellow]not set (slow)[/yellow]'}")
     now_line = f"{to_crawl_now} papers to crawl, {len(pending_now)} pending papers to triage"
     if est is not None and est.cost is not None:
@@ -442,6 +443,8 @@ def auto(model: Annotated[Optional[str], typer.Option(help="LiteLLM model string
         from .sources.openalex import OpenAlex
         fallback = crawler.make_ref_fallback(src, OpenAlex(conn))
 
+    title_matcher = _title_matcher(conn, src, log)
+
     try:
         while True:
             round_no += 1
@@ -458,7 +461,8 @@ def auto(model: Annotated[Optional[str], typer.Option(help="LiteLLM model string
                     log("    " + _expansion_summary(e, openalex))
 
                 result = crawler.crawl(conn, src, max_depth, max_citations, on_progress=progress,
-                                       ref_fallback=fallback, on_expanded=expanded)
+                                       ref_fallback=fallback, on_expanded=expanded,
+                                       title_matcher=title_matcher)
                 totals["expanded"] += len(result.expanded)
                 if n := dedup.sweep(conn):
                     log(f"hid {n} duplicate record(s)")

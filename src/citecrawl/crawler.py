@@ -20,6 +20,7 @@ class ExpandResult:
     refs_elided: bool = False   # publisher withheld S2's reference list
     refs_unresolved: int = 0    # S2-listed references with no S2 record
     refs_recovered: int = 0     # extra references found via the fallback
+    refs_title_matched: int = 0 # unresolved references matched to S2 by title
 
 
 @dataclass
@@ -80,17 +81,23 @@ def _record_neighbour(conn, paper: Paper, parent_id: str, depth: int, status: st
 RefFallback = Callable[[sqlite3.Row], "list[Paper] | None"]
 
 
+TitleMatcher = Callable[[list[str]], "dict[str, Paper]"]
+
+
 def _references(conn, source, paper_id: str, res: ExpandResult,
-                ref_fallback: RefFallback | None) -> list[Paper]:
+                ref_fallback: RefFallback | None,
+                title_matcher: TitleMatcher | None = None) -> list[Paper]:
     """S2's references, topped up from the fallback when S2's list is withheld or
     has entries it couldn't match to a paper."""
     if hasattr(source, "reference_report"):
         report = source.reference_report(paper_id)
         refs = list(report.papers)
+        unresolved_titles = list(report.unresolved_titles)
         res.refs_elided, res.refs_unresolved = report.elided, report.unresolved
         needs_fallback = report.elided or report.unresolved > 0 or report.listed == 0
     else:
         refs = list(source.references(paper_id))
+        unresolved_titles = []
         needs_fallback = False
     if needs_fallback and ref_fallback is not None:
         extra = ref_fallback(db.get_paper(conn, paper_id)) or []
@@ -98,12 +105,24 @@ def _references(conn, source, paper_id: str, res: ExpandResult,
         added = [p for p in extra if p.id not in known and p.id != paper_id]
         res.refs_recovered = len({p.id for p in added})
         refs += added
+    if title_matcher is not None and unresolved_titles:
+        from .title_match import same_title
+        # Don't spend requests on strings the fallback already recovered.
+        pending = [t for t in unresolved_titles
+                   if not any(same_title(t, r.title) for r in refs)]
+        if pending:
+            known = {r.id for r in refs}
+            matched = {p.id: p for p in title_matcher(pending).values()
+                       if p.id not in known and p.id != paper_id}
+            res.refs_title_matched = len(matched)
+            refs += matched.values()
     return refs
 
 
 def expand(conn: sqlite3.Connection, source: CitationSource, paper_id: str,
            max_citations: int | None = None,
-           ref_fallback: RefFallback | None = None) -> ExpandResult:
+           ref_fallback: RefFallback | None = None,
+           title_matcher: TitleMatcher | None = None) -> ExpandResult:
     state = db.get_state(conn, paper_id)
     depth = state["depth"] + 1
     res = ExpandResult(paper_id)
@@ -111,7 +130,7 @@ def expand(conn: sqlite3.Connection, source: CitationSource, paper_id: str,
     # Network first, then all writes in one short transaction, so the write lock
     # is never held during API calls or rate-limit waits (other processes, like
     # `review`, need it too).
-    refs = _references(conn, source, paper_id, res, ref_fallback)
+    refs = _references(conn, source, paper_id, res, ref_fallback, title_matcher)
     citers = list(source.citations(paper_id))
 
     for ref in refs:
@@ -149,7 +168,8 @@ def crawl(conn: sqlite3.Connection, source: CitationSource, max_depth: int | Non
           max_citations: int | None = None,
           on_progress: Callable[[int, int, sqlite3.Row], None] | None = None,
           ref_fallback: RefFallback | None = None, refetch: bool = False,
-          on_expanded: Callable[[ExpandResult], None] | None = None) -> CrawlResult:
+          on_expanded: Callable[[ExpandResult], None] | None = None,
+          title_matcher: TitleMatcher | None = None) -> CrawlResult:
     """Expand every seed/relevant paper that hasn't been expanded yet (one round).
     With refetch=True, also re-expand ones already done (S2 responses are cached,
     so this mainly re-runs the reference fallback)."""
@@ -158,7 +178,7 @@ def crawl(conn: sqlite3.Connection, source: CitationSource, max_depth: int | Non
     for i, row in enumerate(todo):
         if on_progress:
             on_progress(i, len(todo), row)
-        e = expand(conn, source, row["paper_id"], max_citations, ref_fallback)
+        e = expand(conn, source, row["paper_id"], max_citations, ref_fallback, title_matcher)
         result.expanded.append(e)
         if on_expanded:
             on_expanded(e)
@@ -173,6 +193,16 @@ def make_ref_fallback(s2, openalex) -> RefFallback:
             return None
         return [p for p in s2.get_papers([f"DOI:{d}" for d in dois]) if p is not None]
     return fallback
+
+
+def make_title_matcher(s2) -> TitleMatcher:
+    from .sources.semantic_scholar import S2Error
+    from .title_match import match_titles
+
+    def matcher(titles: list[str]):
+        return match_titles(titles, s2.bulk_search, s2.search_title,
+                            is_retryable_error=lambda e: isinstance(e, S2Error))
+    return matcher
 
 
 def promote_deferred(conn: sqlite3.Connection) -> int:

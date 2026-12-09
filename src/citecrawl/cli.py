@@ -38,6 +38,8 @@ def _expansion_summary(e, openalex: bool = True) -> str:
         notes.append(f"[green]+{e.refs_recovered} via OpenAlex[/green]")
     elif (e.refs_elided or e.refs_unresolved) and openalex:
         notes.append("OpenAlex found nothing extra")
+    if getattr(e, "refs_title_matched", 0):
+        notes.append(f"[green]+{e.refs_title_matched} by title[/green]")
     note = f" [yellow]({'; '.join(notes)})[/yellow]" if notes else ""
     msg = f"{e.references} refs{note}, {e.citations} citers → {e.new_pending} new to review"
     if e.deferred:
@@ -104,6 +106,7 @@ def crawl(max_depth: Annotated[Optional[int], typer.Option(help="Don't expand pa
           notify: Annotated[bool, typer.Option(help="Desktop notification + bell when a crawl longer than 10s finishes.")] = True,
           refetch_refs: Annotated[bool, typer.Option(help="Re-check reference lists of papers already crawled (e.g. to pick up the OpenAlex fallback).")] = False,
           openalex: Annotated[bool, typer.Option(help="Use OpenAlex to fill in references Semantic Scholar is missing.")] = True,
+          match_titles: Annotated[bool, typer.Option(help="Match references S2 couldn't link (often mangled PDF text, e.g. ePrint papers) by title. ~1 extra request per leftover reference.")] = False,
           db_path: DbOpt = DEFAULT_DB):
     """Fetch references and citations for every seed/relevant paper not yet expanded."""
     conn = open_db(db_path)
@@ -130,7 +133,8 @@ def crawl(max_depth: Annotated[Optional[int], typer.Option(help="Don't expand pa
             from .sources.openalex import OpenAlex
             fallback = crawler.make_ref_fallback(src, OpenAlex(conn))
         result = crawler.crawl(conn, src, max_depth, max_citations, on_progress=progress,
-                               ref_fallback=fallback, refetch=refetch_refs)
+                               ref_fallback=fallback, refetch=refetch_refs,
+                               title_matcher=crawler.make_title_matcher(src) if match_titles else None)
     except S2Error:
         if notify and time.monotonic() - started > 10:
             send_notification("citecrawl: crawl stopped", "Semantic Scholar error; see the terminal.")

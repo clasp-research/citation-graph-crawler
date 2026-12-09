@@ -30,6 +30,7 @@ class RefReport:
     papers: list[Paper] = field(default_factory=list)
     listed: int = 0       # references S2 lists, matched to a paper record or not
     unresolved: int = 0   # listed but with no S2 paper record
+    unresolved_titles: list[str] = field(default_factory=list)  # raw (often garbled) text
     elided: bool = False  # publisher withheld the reference list
 
 
@@ -149,6 +150,12 @@ class SemanticScholar:
             return None
         return Paper.from_s2(data["data"][0])
 
+    def bulk_search(self, query: str) -> list[Paper]:
+        """First page (up to 1000) of /paper/search/bulk results. Supports the bulk
+        query syntax, e.g. '"title one" | "title two"'."""
+        data = self._request("/paper/search/bulk", {"query": query, "fields": FIELDS})
+        return [Paper.from_s2(d) for d in (data or {}).get("data") or [] if d.get("paperId")]
+
     def resolve(self, identifier: str) -> Paper | None:
         return self.resolve_many([identifier])[0]
 
@@ -211,6 +218,8 @@ class SemanticScholar:
                     report.papers.append(Paper.from_s2(p))
                 else:
                     report.unresolved += 1
+                    if p.get("title"):
+                        report.unresolved_titles.append(p["title"])
             if "next" not in data:
                 break
             offset = data["next"]

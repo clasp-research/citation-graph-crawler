@@ -143,7 +143,8 @@ def expand(conn: sqlite3.Connection, source: CitationSource, paper_id: str,
 def crawl(conn: sqlite3.Connection, source: CitationSource, max_depth: int | None = None,
           max_citations: int | None = None,
           on_progress: Callable[[int, int, sqlite3.Row], None] | None = None,
-          ref_fallback: RefFallback | None = None, refetch: bool = False) -> CrawlResult:
+          ref_fallback: RefFallback | None = None, refetch: bool = False,
+          on_expanded: Callable[[ExpandResult], None] | None = None) -> CrawlResult:
     """Expand every seed/relevant paper that hasn't been expanded yet (one round).
     With refetch=True, also re-expand ones already done (S2 responses are cached,
     so this mainly re-runs the reference fallback)."""
@@ -152,7 +153,10 @@ def crawl(conn: sqlite3.Connection, source: CitationSource, max_depth: int | Non
     for i, row in enumerate(todo):
         if on_progress:
             on_progress(i, len(todo), row)
-        result.expanded.append(expand(conn, source, row["paper_id"], max_citations, ref_fallback))
+        e = expand(conn, source, row["paper_id"], max_citations, ref_fallback)
+        result.expanded.append(e)
+        if on_expanded:
+            on_expanded(e)
     return result
 
 

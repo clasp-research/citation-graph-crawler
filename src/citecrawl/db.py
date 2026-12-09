@@ -6,6 +6,7 @@ review UI have the database open at the same time.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -281,6 +282,11 @@ def find_papers(conn, identifier: str, limit: int = 20) -> list[sqlite3.Row]:
 
     base = ("SELECT p.*, s.status, s.depth, s.expanded_at FROM papers p "
             "JOIN paper_state s ON s.paper_id = p.id ")
+    ident = identifier.strip().lower()
+    if re.fullmatch(r"[0-9a-f]{6,39}", ident):  # short S2 id prefix, as shown in triage output
+        rows = conn.execute(base + "WHERE p.id LIKE ?", (ident + "%",)).fetchall()
+        if rows:
+            return rows
     norm = normalize_id(identifier)
     if norm is not None:
         kind, _, value = norm.partition(":") if ":" in norm else ("ID", "", norm)

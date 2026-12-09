@@ -27,6 +27,14 @@ citecrawl status                     # where you are, and what to run next
 
 Alternate `crawl` and `review` until `status` says you're done: nothing is left to review and every relevant paper has been crawled.
 
+Or let an LLM do the first pass, unattended:
+
+```sh
+citecrawl topic "A few sentences on what counts as relevant..."
+citecrawl auto                       # loops crawl → LLM triage until only your review is left
+citecrawl review                     # in another terminal, any time; your verdicts win
+```
+
 ## Concepts
 
 **Statuses.** Every paper in a project has a status:
@@ -99,8 +107,10 @@ The on-screen buttons work with the mouse. Scroll long abstracts with the mouse 
 ### `status`
 Show paper counts by status and when you last crawled and reviewed, followed by numbered next steps.
 
-### `relabel PAPER relevant|irrelevant`
-Change a verdict, yours or the LLM's. `PAPER` can be an S2 id, DOI, arXiv id, or part of the title; if it matches several papers, they're listed with their ids so you can pick one. Seeds can't be relabelled. A paper relabelled `relevant` gets crawled on the next `crawl`.
+### `relabel PAPER relevant|irrelevant|review`
+Change a verdict, yours or the LLM's. `review` sends the paper back to your review queue. The LLM can't override that; it waits for your verdict.
+
+`PAPER` can be an S2 id or the 8-character id prefix shown in `triage`/`auto` output (e.g. `citecrawl relabel 3815339f irrelevant`), a DOI, an arXiv id, or part of the title. If it matches several papers, they're listed with their ids so you can pick one. Seeds can't be relabelled. A paper relabelled `relevant` gets crawled on the next `crawl` or `auto` round.
 
 ### `topic [TEXT] [-f FILE]`
 Set the research-topic description the LLM uses to judge relevance. A few sentences about what counts as relevant works best. With no argument, prints the current topic.
@@ -120,6 +130,23 @@ Have an LLM judge pending papers. It works with any model [LiteLLM](https://docs
 Before running, `triage` shows the number of papers, a token estimate and an estimated cost (from LiteLLM's price table), then asks you to confirm. For about 440 papers the estimate is roughly $3.50 with Claude Opus 5.5, $1.75 with Sonnet 5.5, $0.10 with Haiku 5.5, and $0 with a local Ollama model. Models that reason before answering can cost somewhat more.
 
 The model sees your topic, the seed titles, and each paper's title, authors, venue, abstract and links to relevant papers. It's told to answer `unsure` whenever it's in doubt. A paper is never sent to the same model twice. Verdicts are saved as they arrive, so Ctrl-C is safe. A bad API key or unknown model stops the run immediately.
+
+### `auto`
+Run crawl → LLM triage → crawl → … unattended, until nothing is left for it to do except your review. Every round crawls each seed and relevant paper that hasn't been crawled yet, then triages every pending paper. When it stops, you get a ping (bell and desktop notification) and a summary.
+
+Before starting, it shows the topic, model, triage mode, budget, crawl settings, current workload and database, and asks you to confirm (`-y` skips this). While it runs, every line is timestamped and tagged with the round number (`14:02:11 r3 crawl 4/12 · …`), and each LLM verdict line starts with the paper's id prefix for `relabel`.
+
+You can run `citecrawl review` in another terminal at the same time. Your verdicts override the LLM's, and papers you mark relevant are crawled in the next round. Ctrl-C stops safely, and running `auto` again picks up where it left off.
+
+| option | |
+|---|---|
+| `--budget DOLLARS` | stop once this run's LLM spending reaches this amount (default $5). Requests already in flight finish, so it can overshoot slightly. A model missing from LiteLLM's price table can't be tracked, and the preflight warns you. |
+| `--model`, `--mode`, `--concurrency` | as for `triage` |
+| `--max-citations`, `--max-depth`, `--no-openalex` | as for `crawl` |
+| `-y`, `--yes` | skip the confirmation |
+| `--no-notify` | no ping at the end |
+
+It stops when: nothing is left to crawl or triage (**done**; whatever remains is pending or `unsure` papers waiting for you), the budget is reached, Semantic Scholar or the LLM returns an error it can't recover from, or you press Ctrl-C. A paper whose LLM response fails to parse twice is left for you.
 
 ### `export [-o FILE] [--status S ...]`
 Write papers as CSV. By default it exports seed and relevant papers to stdout. Repeat `--status` to include several statuses. Columns: id, title, authors, year, venue, citation_count, status, depth, doi, arxiv_id, url, abstract.

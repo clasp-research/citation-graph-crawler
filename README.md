@@ -14,6 +14,11 @@ export S2_API_KEY=...   # optional but strongly recommended: https://www.semanti
 
 Without an S2 API key you share Semantic Scholar's public rate limit, which is often congested. `citecrawl` waits and retries on its own, but crawls will be slow.
 
+`citecrawl` is installed inside `.venv`, so each new terminal needs `source .venv/bin/activate` first. Alternatively, run `.venv/bin/citecrawl` directly, or add an alias to your shell profile:
+```sh
+alias citecrawl="/path/to/citation-graph-crawler/.venv/bin/citecrawl"
+```
+
 ## Quick start
 
 ```sh
@@ -105,7 +110,7 @@ Open the review screen in the terminal. It shows papers that are `pending` or th
 The on-screen buttons work with the mouse. Scroll long abstracts with the mouse wheel or trackpad.
 
 ### `status`
-Show paper counts by status and when you last crawled and reviewed, followed by numbered next steps.
+Show paper counts by status, how many seed/relevant papers still need crawling ("to crawl"), and when you last crawled and reviewed, followed by numbered next steps.
 
 ### `relabel PAPER relevant|irrelevant|review`
 Change a verdict, yours or the LLM's. `review` sends the paper back to your review queue. The LLM can't override that; it waits for your verdict.
@@ -140,7 +145,7 @@ You can run `citecrawl review` in another terminal at the same time. Your verdic
 
 | option | |
 |---|---|
-| `--budget DOLLARS` | stop once this run's LLM spending reaches this amount (default $5). Requests already in flight finish, so it can overshoot slightly. A model missing from LiteLLM's price table can't be tracked, and the preflight warns you. |
+| `--budget DOLLARS` | stop once this run's LLM spending reaches this amount (default $5). The budget applies **per run**: restarting `auto` (after Ctrl-C, or to pick up a code update) starts again from $0, so lower `--budget` by what earlier runs spent if you want an overall cap. Requests already in flight finish, so it can overshoot slightly. A model missing from LiteLLM's price table can't be tracked, and the preflight warns you. |
 | `--model`, `--mode`, `--concurrency` | as for `triage` |
 | `--max-citations`, `--max-depth`, `--no-openalex` | as for `crawl` |
 | `-y`, `--yes` | skip the confirmation |

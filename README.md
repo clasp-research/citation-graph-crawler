@@ -1,75 +1,132 @@
 # citation-graph-crawler
 
-A tool for exploring the citation graph out from a set of starter papers. It pulls the references and citations of each seed, you mark each new paper relevant or not, and it repeats on the relevant ones until nothing new and relevant turns up. Data comes from the [Semantic Scholar Graph API](https://api.semanticscholar.org/api-docs/graph). Everything is stored in one SQLite file.
+`citecrawl` helps you do a literature search by exploring the citation graph from a few starter papers. It fetches the references and citations of each starter paper, you (or an LLM) mark each new paper relevant or not, and it repeats on the relevant ones until nothing new turns up.
+
+Paper data comes from the [Semantic Scholar Graph API](https://api.semanticscholar.org/api-docs/graph), and [OpenAlex](https://openalex.org) fills in references Semantic Scholar is missing. Each project is a single SQLite file.
 
 ## Install
 
 ```sh
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
-export S2_API_KEY=...   # optional but recommended: https://www.semanticscholar.org/product/api#api-key
+export S2_API_KEY=...   # optional but strongly recommended: https://www.semanticscholar.org/product/api#api-key
 ```
 
-## Workflow
+Without an S2 API key you share Semantic Scholar's public rate limit, which is often congested. `citecrawl` waits and retries on its own, but crawls will be slow.
+
+## Quick start
 
 ```sh
-citecrawl init                       # creates citecrawl.db (or: citecrawl init myproject.db + --db / CITECRAWL_DB)
-citecrawl seed 10.1145/3292500.3330701 arXiv:1706.03762 "Some Paper Title"
-citecrawl crawl                      # fetch refs + citers of seeds and relevant papers
-citecrawl review                     # y/↑ relevant, n/↓ not, s/→ skip, z/← undo, o open, q quit
-citecrawl crawl                      # expand what you marked relevant; repeat until `status` says done
-citecrawl status                     # where you left off + what to run next
+citecrawl init                       # create citecrawl.db in the current directory
+citecrawl seed 10.1109/SP61157.2025.00097 arXiv:1706.03762 "Some Paper Title"
+citecrawl crawl                      # fetch references + citations of the seeds
+citecrawl review                     # mark each new paper relevant or not
+citecrawl crawl                      # expand the papers you marked relevant
+citecrawl status                     # where you are, and what to run next
 ```
 
-`crawl` rings the terminal bell and sends a desktop notification (macOS, or Linux with `notify-send`) when a crawl that took over 10 seconds finishes or stops on an error. Turn this off with `--no-notify`.
+Alternate `crawl` and `review` until `status` says you're done: nothing is left to review and every relevant paper has been crawled.
 
-To change a verdict later, run `citecrawl relabel <paper> relevant|irrelevant`. `<paper>` can be an S2 id, DOI, arXiv id, or part of the title; if several papers match, it lists them so you can pick an id. A paper relabelled relevant gets expanded on the next `crawl`.
+## Concepts
 
-Seeds can be DOIs, arXiv ids, Semantic Scholar ids/URLs, doi.org/arxiv.org URLs, or titles.
+**Statuses.** Every paper in a project has a status:
 
-### Missing references
+| status | meaning |
+|---|---|
+| `seed` | a starter paper (always counts as relevant) |
+| `pending` | waiting for review |
+| `relevant` / `irrelevant` | your verdict, or the LLM's |
+| `unsure` | the LLM couldn't decide; waiting for your review |
+| `deferred` | cut by `--max-citations`; not queued for review |
+| `duplicate` | same DOI/arXiv id as a paper you've already decided on; hidden |
 
-Semantic Scholar's reference lists have gaps. Some publishers (IEEE, for example) withhold them entirely, and some listed references don't match any S2 paper. When that happens, `crawl` gets the paper's reference list from [OpenAlex](https://openalex.org) (free, no key needed) and converts the DOIs to S2 papers with one batch request. The crawl output says when this happened, e.g. `27 refs (publisher withholds refs from S2; +27 via OpenAlex)`. References with no DOI anywhere, such as IACR ePrint-only papers, still can't be recovered: S2 doesn't support lookups by ePrint ID, and title matching costs one request per paper. `--no-openalex` turns the fallback off. `crawl --refetch-refs` re-checks papers you've already crawled.
+**Crawling** fetches the references and citations of every seed and relevant paper that hasn't been crawled yet. New papers become `pending`. A paper that's already in the project keeps its status, but its new citation links are still recorded.
 
-### Crawl options
-- `--max-citations N` (default 500): highly cited papers can have tens of thousands of citers. Only the top N are queued for review. Citers are ranked by how many already-relevant papers they're linked to, then by citation count. The rest are kept as `deferred`. A deferred paper becomes pending automatically if a later crawl reaches it through another paper, or you can run `crawl --include-deferred` to queue them all.
-- `--max-depth D`: don't expand papers more than D hops from a seed.
-- Semantic Scholar only returns the first ~10,000 citers of any paper.
+**The review queue** puts first the papers linked to the most relevant papers, then the most-cited ones.
 
-**Duplicates:** Semantic Scholar sometimes stores a preprint and its published version as separate papers. Each new paper is compared with the papers you've already decided on:
-- **Confirmed duplicate** (same DOI or arXiv id): marked `duplicate` and hidden from review. If the original is a seed or relevant, the duplicate is still expanded, because people often cite the preprint.
-- **Possible duplicate** (similar title plus shared authors within 2 years, or an identical title): stays in the review queue with a yellow ⚠ banner naming the paper it may duplicate. Judge it as usual.
+**Your verdict always wins.** Every verdict is saved with who made it (`human`, `llm:<model>`). A human verdict overrides any LLM verdict, and earlier verdicts stay in the history.
 
-API responses are cached in the database, so re-running is cheap.
+**Duplicates.** Semantic Scholar sometimes stores a preprint and its published version as separate papers. Each new paper is compared against the papers you've already decided on:
+- **Confirmed duplicate** (same DOI or arXiv id): marked `duplicate` and hidden from review. If the original is a seed or relevant paper, the duplicate is still crawled, because people often cite the preprint.
+- **Possible duplicate** (similar title plus shared authors within 2 years, or an identical title): stays in the review queue with a yellow ⚠ banner naming the paper it may duplicate.
 
-## LLM triage (optional)
+**Missing references.** Semantic Scholar's reference lists have gaps:
+- Some publishers (IEEE, for example) withhold reference lists entirely.
+- Some listed references don't match any S2 paper. These are usually text mangled by S2's PDF parser, plus non-papers like repos and news articles.
 
-An LLM can pre-judge pending papers so you only review the ones it's unsure about. It works with any model [LiteLLM](https://docs.litellm.ai/docs/providers) supports, including local ones.
+When this happens, `crawl` fetches the paper's reference list from OpenAlex by DOI and converts the DOIs to S2 papers with one batch request. The crawl output shows what happened, e.g. `27 refs (publisher withholds refs from S2; +27 via OpenAlex)`.
 
-```sh
-citecrawl topic "Zero-knowledge proofs that an image was edited only with permitted transformations..."
-export ANTHROPIC_API_KEY=...         # or OPENAI_API_KEY, etc.; nothing needed for ollama
-citecrawl triage                     # default model: anthropic/claude-opus-5-5
-citecrawl triage --model ollama/llama3.1 --limit 20   # try a local model on 20 papers
-citecrawl review                     # papers the LLM was unsure about (plus anything still pending)
-```
+The references still missing after that usually have no DOI, such as IACR ePrint-only papers (S2 can't look those up by ePrint ID). `crawl --match-titles` tries to match them by title. It discards strings that don't look like paper titles and cleans up the rest (strips leading years, splits run-together words). It then searches S2 for many titles per request, and looks up any leftovers one at a time. A match is accepted only if its title agrees with the original string once spacing, case and punctuation are ignored.
 
-- Before running, `triage` prints the number of papers, a token estimate and an estimated cost (from LiteLLM's price table), then asks for confirmation (`-y` skips it). For about 440 papers, the estimate is roughly $3.50 with Claude Opus 5.5, $1.75 with Sonnet 5.5, $0.10 with Haiku 5.5, and $0 with a local Ollama model.
-- `--mode hybrid` (default): the LLM's relevant/irrelevant verdicts are applied, and the papers it's unsure about go to your review queue. `--mode auto`: unsure counts as irrelevant.
-- The prompt tells the model to answer "unsure" whenever it's in doubt. It sees your topic, the seed titles, and the paper's title, authors, venue, abstract and links to relevant papers.
-- In review, each card shows the LLM's verdict and its reason. Your verdict always overrides the LLM's. `relabel` works on LLM verdicts too.
-- The model you used is remembered for the next run, and a paper isn't sent to the same model twice. Verdicts are saved as they arrive, so Ctrl-C is safe.
+**Caching.** Every API response is saved in the project database, so re-runs, resuming after Ctrl-C or a crash, and `--refetch-refs` only send requests for new work.
 
-## Export and SQL
+## Commands
 
-```sh
-citecrawl export -o related.csv                 # seed + relevant papers as CSV
-citecrawl export --status irrelevant            # any status; repeat --status for several
-citecrawl sql "SELECT title, year FROM v_relevant ORDER BY year"
-citecrawl sql -f query.sql --format csv         # table (default), csv, or json
-```
+Every command accepts `--db PATH` to choose a project file. You can also set `CITECRAWL_DB`. The default is `./citecrawl.db`.
 
-`sql` is read-only. You can query the raw tables (`papers`, `edges`, `judgments`, `paper_state`) or these views:
+### `init [PATH]`
+Create a project database.
+
+### `seed [IDS...] [-f FILE]`
+Add starter papers. An identifier can be a DOI (`10.…`, or a doi.org URL), an arXiv id (`arXiv:1706.03762`, `1706.03762`, or an arxiv.org URL), a Semantic Scholar id or URL, or a title. `-f` reads one identifier per line (lines starting with `#` are ignored). DOI, arXiv and S2 ids are looked up in a single batch request; titles take one request each.
+
+### `crawl`
+Fetch references and citations for every seed and relevant paper that hasn't been crawled yet.
+
+| option | |
+|---|---|
+| `--max-citations N` | keep at most N citing papers per paper (default 500). The rest become `deferred`. Citers are ranked by how many relevant papers they're linked to, then by citation count. S2 returns at most ~10,000 citers for any paper. |
+| `--include-deferred` | move all deferred papers into the review queue |
+| `--max-depth D` | don't crawl papers more than D hops from a seed |
+| `--refetch-refs` | also re-check papers that were already crawled, for example to pick up the OpenAlex or title-matching fallbacks |
+| `--no-openalex` | don't fill gaps from OpenAlex |
+| `--match-titles` | match leftover unmatched references by title. Opt-in; costs about one S2 request per unmatched reference. |
+| `--no-notify` | no terminal bell or desktop notification when a crawl longer than 10 seconds finishes or fails |
+
+### `review`
+Open the review screen in the terminal. It shows papers that are `pending` or that the LLM marked `unsure`. Each card shows the title, authors, venue, year, citation count and abstract, plus which relevant papers it's linked to. When they apply, it also shows the LLM's verdict with its reason and a possible-duplicate warning.
+
+| key | action |
+|---|---|
+| `y` / ↑ | relevant |
+| `n` / ↓ | not relevant |
+| `s` / → | skip for now (skipped papers come back once you've been through the rest) |
+| `z` / ← | undo |
+| `o` | open the paper in your browser |
+| `q` | quit (every verdict is already saved) |
+
+The on-screen buttons work with the mouse. Scroll long abstracts with the mouse wheel or trackpad.
+
+### `status`
+Show paper counts by status and when you last crawled and reviewed, followed by numbered next steps.
+
+### `relabel PAPER relevant|irrelevant`
+Change a verdict, yours or the LLM's. `PAPER` can be an S2 id, DOI, arXiv id, or part of the title; if it matches several papers, they're listed with their ids so you can pick one. Seeds can't be relabelled. A paper relabelled `relevant` gets crawled on the next `crawl`.
+
+### `topic [TEXT] [-f FILE]`
+Set the research-topic description the LLM uses to judge relevance. A few sentences about what counts as relevant works best. With no argument, prints the current topic.
+
+### `triage`
+Have an LLM judge pending papers. It works with any model [LiteLLM](https://docs.litellm.ai/docs/providers) supports, including local ones. Put the provider's API key in the usual environment variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …); local Ollama models don't need one.
+
+| option | |
+|---|---|
+| `--model M` | e.g. `anthropic/claude-opus-5-5` (default), `anthropic/claude-haiku-5-5`, `openai/gpt-5`, `ollama/llama3.1`. The model is remembered for the next run. |
+| `--mode hybrid` | (default) relevant/irrelevant verdicts are applied, and `unsure` papers go to your review queue |
+| `--mode auto` | `unsure` is recorded as irrelevant, so the crawl only grows through papers the LLM is confident about |
+| `--limit N` | judge at most N papers, in review-queue order |
+| `--concurrency N` | parallel requests (default 4) |
+| `-y`, `--yes` | skip the cost confirmation |
+
+Before running, `triage` shows the number of papers, a token estimate and an estimated cost (from LiteLLM's price table), then asks you to confirm. For about 440 papers the estimate is roughly $3.50 with Claude Opus 5.5, $1.75 with Sonnet 5.5, $0.10 with Haiku 5.5, and $0 with a local Ollama model. Models that reason before answering can cost somewhat more.
+
+The model sees your topic, the seed titles, and each paper's title, authors, venue, abstract and links to relevant papers. It's told to answer `unsure` whenever it's in doubt. A paper is never sent to the same model twice. Verdicts are saved as they arrive, so Ctrl-C is safe. A bad API key or unknown model stops the run immediately.
+
+### `export [-o FILE] [--status S ...]`
+Write papers as CSV. By default it exports seed and relevant papers to stdout. Repeat `--status` to include several statuses. Columns: id, title, authors, year, venue, citation_count, status, depth, doi, arxiv_id, url, abstract.
+
+### `sql QUERY | -f FILE [--format table|csv|json]`
+Run a read-only SQL query against the project. Writes are rejected. You can query the tables (`papers`, `edges`, `judgments`, `paper_state`, `settings`) or these views:
 
 | view | contents |
 |---|---|
@@ -78,13 +135,24 @@ citecrawl sql -f query.sql --format csv         # table (default), csv, or json
 | `v_frontier` | remaining work: `todo = 'review'` (pending) or `'expand'` (relevant but not yet crawled) |
 | `v_relevant_links` | for each paper, how many seed/relevant papers it cites or is cited by (the review queue's sort key) |
 
-Example: irrelevant papers that many relevant papers link to (worth a second look):
+For example, irrelevant papers that many relevant papers link to (worth a second look):
 ```sh
 citecrawl sql "SELECT title, relevant_links FROM v_relevant_links WHERE status = 'irrelevant' ORDER BY relevant_links DESC LIMIT 10"
 ```
+
+## Environment variables
+
+| variable | |
+|---|---|
+| `CITECRAWL_DB` | default project file (instead of `./citecrawl.db`) |
+| `S2_API_KEY` | Semantic Scholar API key (recommended) |
+| `OPENALEX_API_KEY` | optional OpenAlex API key |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, … | credentials for `triage`, depending on the model |
 
 ## Development
 
 ```sh
 python -m pytest
 ```
+
+Tests don't use the network. The Semantic Scholar, OpenAlex and LLM calls are replaced by fakes.

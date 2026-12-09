@@ -99,3 +99,33 @@ class EprintIndex:
             if r >= best_ratio:
                 best, best_ratio = title, r
         return best
+
+
+# ------------------------------------------------------------------ ePrint ids as seeds
+
+EPRINT_ID = re.compile(
+    r"^\s*(?:eprint:\s*|(?:https?://)?eprint\.iacr\.org/)?((?:19|20)\d{2})/(\d{1,5})(?:\.pdf)?/?\s*$", re.I)
+
+
+def parse_eprint_id(identifier: str) -> str | None:
+    """'2021/370', 'eprint:2021/370' or an eprint.iacr.org URL -> '2021/370'."""
+    m = EPRINT_ID.match(identifier)
+    return f"{m.group(1)}/{int(m.group(2)):03d}" if m else None
+
+
+def title_for(conn: sqlite3.Connection, eprint_id: str) -> str | None:
+    row = conn.execute("SELECT title FROM eprint_titles WHERE eprint_id = ?", (eprint_id,)).fetchone()
+    return row["title"] if row else None
+
+
+def resolve_ids(conn: sqlite3.Connection, s2, eprint_ids: list[str]):
+    """ePrint ids -> S2 papers via their titles: one batched S2 title search for
+    all of them, one-by-one lookups for any it misses. Returns {eprint_id: Paper | None}."""
+    from ..title_match import match_titles
+    from .semantic_scholar import S2Error
+
+    titles = {eid: title_for(conn, eid) for eid in eprint_ids}
+    known = {t: t for t in titles.values() if t}
+    found = match_titles(list(known), known.get, s2.bulk_search, s2.search_title,
+                         is_retryable_error=lambda e: isinstance(e, S2Error))
+    return {eid: (found.get(t) if t else None) for eid, t in titles.items()}

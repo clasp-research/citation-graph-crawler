@@ -101,3 +101,47 @@ def test_stale_listing_is_refreshed_before_crawl(conn, monkeypatch):
     assert cli._title_matcher(conn, object(), lambda m: None) is not None and calls == [1]
     db.set_setting(conn, "include_eprint", None)
     assert cli._title_matcher(conn, object(), lambda m: None) is None
+
+
+def test_parse_eprint_id():
+    from citecrawl.sources.eprint import parse_eprint_id as p
+    assert p("2021/370") == p("eprint:2021/370") == p("https://eprint.iacr.org/2021/370") == "2021/370"
+    assert p("https://eprint.iacr.org/2021/370.pdf") == p("eprint.iacr.org/2021/370/") == "2021/370"
+    assert p("2017/99") == "2017/099" and p("2026/3229") == "2026/3229"
+    for not_eprint in ("10.1109/SP.2025.00097", "1706.03762", "Nova: Recursive", "arXiv:2101.00001"):
+        assert p(not_eprint) is None
+
+
+def test_seed_by_eprint_id(tmp_path, monkeypatch):
+    from citecrawl import cli
+    path = tmp_path / "p.db"
+    conn = db.connect(path)
+    conn.executemany("INSERT INTO eprint_titles VALUES (?,?,?,?)",
+                     [("2021/370", "Nova: Recursive Zero-Knowledge Arguments from Folding Schemes", "", "x"),
+                      ("2017/099", "Some ePrint paper that S2 lacks", "", "y")])
+    conn.commit()
+    nova = Paper(id="nova", title="Nova: Recursive Zero-Knowledge Arguments from Folding Schemes", year=2021)
+    queries = []
+
+    class S2:
+        def bulk_search(self, q):
+            queries.append(q)
+            return [nova]
+
+        def search_title(self, t):
+            queries.append(("single", t))
+            return None
+
+        def resolve_many(self, idents):
+            return [None for _ in idents]
+
+    monkeypatch.setattr(cli, "source", lambda conn, on_wait=None: S2())
+    r = CliRunner().invoke(app, ["seed", "2021/370", "https://eprint.iacr.org/2017/99", "eprint:2099/1",
+                                 "--db", str(path)])
+    assert "✓ Nova" in r.output
+    flat = " ".join(r.output.split())
+    assert "S2 lacks”, but Semantic Scholar has no paper with that title" in flat
+    assert "no ePrint paper 2099/001 in the listing" in flat
+    assert r.exit_code == 1  # some seeds failed
+    assert db.get_state(conn, "nova")["status"] == "seed"
+    assert len([q for q in queries if not isinstance(q, tuple)]) == 1  # one batched search for both titles

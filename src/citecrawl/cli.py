@@ -103,7 +103,7 @@ def init(path: Annotated[Path, typer.Argument()] = DEFAULT_DB,
 
 
 @app.command()
-def seed(ids: Annotated[Optional[list[str]], typer.Argument(help="DOIs, arXiv ids, S2 ids/URLs, or titles.")] = None,
+def seed(ids: Annotated[Optional[list[str]], typer.Argument(help="DOIs, arXiv ids, IACR ePrint ids (2021/370), S2 ids/URLs, or titles.")] = None,
          file: Annotated[Optional[Path], typer.Option("--file", "-f", help="File with one identifier per line.")] = None,
          db_path: DbOpt = DEFAULT_DB):
     """Add starter papers."""
@@ -115,11 +115,31 @@ def seed(ids: Annotated[Optional[list[str]], typer.Argument(help="DOIs, arXiv id
         raise typer.Exit(1)
     conn = open_db(db_path)
     src = source(conn)
+    from .sources import eprint
+    eprint_ids = {i: eprint.parse_eprint_id(i) for i in idents}
+    eprint_ids = {i: e for i, e in eprint_ids.items() if e}
+    results: dict[str, object] = {}
+    notes: dict[str, str] = {}
+    if eprint_ids:
+        if eprint.count(conn) == 0:
+            console.print("Downloading the IACR ePrint title listing to look up ePrint ids…")
+            eprint.refresh(conn)
+        by_eid = eprint.resolve_ids(conn, src, list(dict.fromkeys(eprint_ids.values())))
+        for ident, eid in eprint_ids.items():
+            results[ident] = crawler._store_seed(conn, by_eid.get(eid))
+            if results[ident] is None:
+                title = eprint.title_for(conn, eid)
+                notes[ident] = (f"ePrint {eid} is “{title}”, but Semantic Scholar has no paper with that title"
+                                if title else f"no ePrint paper {eid} in the listing")
+    others = [i for i in idents if i not in eprint_ids]
+    if others:
+        results.update(zip(others, crawler.add_seeds(conn, src, others)))
     failed = 0
-    for ident, p in zip(idents, crawler.add_seeds(conn, src, idents)):
+    for ident in idents:
+        p = results[ident]
         if p is None:
             failed += 1
-            console.print(f"[red]✗ not found:[/red] {ident}")
+            console.print(f"[red]✗ not found:[/red] {ident}" + (f" ({notes[ident]})" if ident in notes else ""))
         else:
             console.print(f"[green]✓[/green] {p.title} ({p.year})")
     if n := dedup.sweep(conn):

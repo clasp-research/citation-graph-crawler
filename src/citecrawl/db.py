@@ -6,6 +6,7 @@ review UI have the database open at the same time.
 from __future__ import annotations
 
 import json
+import zlib
 import re
 import sqlite3
 from datetime import datetime, timezone
@@ -106,6 +107,9 @@ LEFT JOIN (
 """
 
 
+SCHEMA_HASH = zlib.crc32((SCHEMA + VIEWS).encode()) & 0x7FFFFFFF
+
+
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -115,9 +119,14 @@ def connect(path: str | Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
-    _migrate(conn)
-    conn.executescript(SCHEMA)
-    conn.executescript(VIEWS)
+    # Only touch the schema when it changed: opening a project must not need the
+    # write lock, or `review` would block while `crawl`/`auto` is writing.
+    if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_HASH:
+        _migrate(conn)
+        conn.executescript(SCHEMA)
+        conn.executescript(VIEWS)
+        conn.execute(f"PRAGMA user_version = {SCHEMA_HASH}")
+        conn.commit()
     return conn
 
 

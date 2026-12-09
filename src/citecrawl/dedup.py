@@ -157,13 +157,14 @@ def preferred(a: sqlite3.Row, b: sqlite3.Row) -> tuple[sqlite3.Row, sqlite3.Row]
     return (a, b) if key(a) >= key(b) else (b, a)
 
 
-SUSPECT_STATUSES = ("seed", "relevant", "unsure", "irrelevant", "pending")
+SUSPECT_STATUSES = ("seed", "relevant", "unsure", "pending")
 
 
-def find_suspects(conn: sqlite3.Connection) -> list[tuple[sqlite3.Row, sqlite3.Row]]:
-    """Likely-duplicate pairs among non-deferred papers that haven't been merged or
-    ruled out, most important first (pairs involving seed/relevant papers)."""
-    rows = _rows(conn, SUSPECT_STATUSES)
+def find_suspects(conn: sqlite3.Connection, include_irrelevant: bool = False) -> list[tuple[sqlite3.Row, sqlite3.Row]]:
+    """Likely-duplicate pairs that haven't been merged or ruled out, among seed,
+    relevant, pending and unsure papers (plus irrelevant ones if asked), most
+    important first."""
+    rows = _rows(conn, SUSPECT_STATUSES + (("irrelevant",) if include_irrelevant else ()))
     by_id = {r["id"]: r for r in rows}
     index: dict[str, list[int]] = defaultdict(list)
     for i, r in enumerate(rows):

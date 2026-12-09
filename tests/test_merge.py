@@ -178,3 +178,12 @@ def test_existing_duplicate_rows_adopted_as_merges(tmp_path):
     conn.close()
     conn = db.connect(path)
     assert db.canonical(conn, "b") == "a"
+
+
+def test_find_suspects_skips_irrelevant_by_default(conn):
+    add(conn, "x", "LegoSNARK: Modular Design and Composition of Succinct Zero Knowledge Proofs", "irrelevant",
+        venue="CCS", doi="10.1/lego")
+    add(conn, "y", "LegoSNARK: Modular Design and Composition of Succinct Zero-Knowledge Proofs", "irrelevant",
+        venue="IACR Cryptology ePrint Archive")
+    assert dedup.find_suspects(conn) == []
+    assert len(dedup.find_suspects(conn, include_irrelevant=True)) == 1

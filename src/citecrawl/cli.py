@@ -629,12 +629,17 @@ def _paper_lines(r, number: int, suggested: bool) -> str:
 
 
 @app.command()
-def duplicates(db_path: DbOpt = DEFAULT_DB):
-    """Go through suspected duplicate papers and merge the ones that are the same work."""
+def duplicates(include_irrelevant: Annotated[bool, typer.Option("--include-irrelevant", help="Also check papers marked irrelevant.")] = False,
+               db_path: DbOpt = DEFAULT_DB):
+    """Go through suspected duplicate papers and merge the ones that are the same work.
+
+    Checks seed, relevant, pending and unsure papers; --include-irrelevant adds the rest."""
     conn = open_db(db_path)
-    pairs = dedup.find_suspects(conn)
+    pairs = dedup.find_suspects(conn, include_irrelevant)
     if not pairs:
-        console.print("No suspected duplicates.")
+        console.print("No suspected duplicates"
+                      + ("." if include_irrelevant else " (among seed, relevant, pending and unsure papers; "
+                         "--include-irrelevant checks irrelevant ones too)."))
         return
     console.print(f"{len(pairs)} suspected duplicate pair(s). Merging keeps one of the two records and folds "
                   "the other into it: the kept paper gets both versions' citations and the stronger verdict. "

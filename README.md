@@ -66,7 +66,7 @@ Which record is kept, by default: the seed, else the published version (DOI, non
 Three ways duplicates get merged:
 - **Automatically**, when two records share a DOI or arXiv id.
 - **In review:** a paper that looks like a duplicate of one you've already decided on (similar title plus shared authors within 2 years, or an identical title) shows a yellow ⚠ banner naming it. Press `d` to merge them.
-- **`citecrawl duplicates`** goes through every suspected pair in the project, including pairs you've *both* already judged. It shows the two records numbered 1 and 2, with the suggested one to keep first, and asks: keep `1` (Enter), keep `2`, `n` not the same paper (remembered, so you aren't asked again), or `l` decide later.
+- **`citecrawl duplicates`** goes through suspected pairs among your seed, relevant, pending and unsure papers, including pairs you've already judged both halves of. `--include-irrelevant` also checks papers marked irrelevant. It shows the two records numbered 1 and 2, with the suggested one to keep first, and asks: keep `1` (Enter), keep `2`, `n` not the same paper (remembered, so you aren't asked again), or `l` decide later.
 
 **Missing references.** Semantic Scholar's reference lists have gaps:
 - Some publishers (IEEE, for example) withhold reference lists entirely.
@@ -126,8 +126,8 @@ The on-screen buttons work with the mouse. Scroll long abstracts with the mouse 
 ### `status`
 Show paper counts by status, how many seed/relevant papers still need crawling ("to crawl"), and when you last crawled and reviewed, followed by numbered next steps.
 
-### `duplicates`
-Go through suspected duplicate pairs one by one and merge them; see **Duplicates** above.
+### `duplicates [--include-irrelevant]`
+Go through suspected duplicate pairs one by one and merge them; see **Duplicates** above. By default it skips papers marked irrelevant.
 
 ### `relabel PAPER relevant|irrelevant|review`
 Change a verdict, yours or the LLM's. `review` sends the paper back to your review queue. The LLM can't override that; it waits for your verdict.

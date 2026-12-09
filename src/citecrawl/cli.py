@@ -614,18 +614,18 @@ def auto(model: Annotated[Optional[str], typer.Option(help="LiteLLM model string
         finish("stopped on an error", "LLM error; see the terminal.", 2)
 
 
-def _paper_block(r, label: str) -> str:
+def _paper_lines(r, number: int, suggested: bool) -> str:
     from rich.markup import escape
-    authors = [escape(x) for x in (json.loads(r["authors_json"]) if r["authors_json"] else [])]
-    authors_s = ", ".join(authors[:4]) + (", et al." if len(authors) > 4 else "")
-    lines = [f"[b]{label}[/b]  [dim]\\[{r['id'][:8]}][/dim] {r['status']}",
-             f"  [b]{escape(r['title'] or '(untitled)')}[/b]",
-             f"  {authors_s or 'Unknown authors'}",
-             "  " + " · ".join(escape(str(x)) for x in (r["venue"], r["year"],
-                                               f"doi {r['doi']}" if r["doi"] else None,
-                                               f"{r['citation_count']} citations" if r["citation_count"] is not None else None)
-                                if x)]
-    return "\n".join(lines)
+    authors = json.loads(r["authors_json"]) if r["authors_json"] else []
+    authors_s = escape(", ".join(authors[:4]) + (", et al." if len(authors) > 4 else "")) or "Unknown authors"
+    where = escape(" · ".join(str(x) for x in (r["venue"], r["year"],
+                                                f"doi {r['doi']}" if r["doi"] else None,
+                                                f"{r['citation_count']} citations" if r["citation_count"] is not None else None)
+                               if x))
+    tag = "   [green]← suggested[/green]" if suggested else ""
+    return (f"[b]{number}[/b]  [dim]\\[{r['id'][:8]}][/dim] {r['status']:<10} "
+            f"[b]{escape(r['title'] or '(untitled)')}[/b]{tag}\n"
+            f"   {authors_s}\n   {where}")
 
 
 @app.command()
@@ -636,33 +636,33 @@ def duplicates(db_path: DbOpt = DEFAULT_DB):
     if not pairs:
         console.print("No suspected duplicates.")
         return
-    console.print(f"{len(pairs)} suspected duplicate pair(s). Merging keeps one record: its citations "
-                  "include the other's, and the stronger verdict of the two wins.\n")
+    console.print(f"{len(pairs)} suspected duplicate pair(s). Merging keeps one of the two records and folds "
+                  "the other into it: the kept paper gets both versions' citations and the stronger verdict. "
+                  "Merges can't be undone.\n")
     merged = 0
     for i, (a, b) in enumerate(pairs, 1):
         a, b = db.get_paper(conn, db.canonical(conn, a["id"])), db.get_paper(conn, db.canonical(conn, b["id"]))
         if a["id"] == b["id"]:
             continue  # already merged earlier in this session
-        keep, dup = dedup.preferred(a, b)
+        first, second = dedup.preferred(a, b)  # suggested record is number 1
         console.rule(f"{i}/{len(pairs)}")
-        console.print(_paper_block(keep, "Keep") + "\n\n" + _paper_block(dup, "Merge into it"))
+        console.print(_paper_lines(first, 1, True) + "\n\n" + _paper_lines(second, 2, False))
         choice = ""
-        while choice not in ("y", "s", "n", "l", "q"):
-            choice = typer.prompt("\n[y] merge  [s] merge, but keep the other one  [n] not duplicates  "
-                                  "[l] decide later  [q] quit", default="l").strip().lower()[:1]
+        while choice not in ("1", "2", "n", "l", "q"):
+            choice = typer.prompt("\nSame paper? Keep [1] / keep [2] / [n] not the same paper / "
+                                  "[l] decide later / [q] quit  (Enter = 1)", default="1",
+                                  show_default=False).strip().lower()[:1]
         if choice == "q":
             break
         if choice == "l":
             continue
         if choice == "n":
-            db.mark_not_duplicates(conn, keep["id"], dup["id"])
+            db.mark_not_duplicates(conn, first["id"], second["id"])
             continue
-        if choice == "s":
-            keep, dup = dup, keep
+        keep, dup = (first, second) if choice == "1" else (second, first)
         kept = db.merge(conn, keep["id"], dup["id"])
         merged += 1
-        console.print(f"[green]Merged.[/green] Kept [dim]{kept[:8]}[/dim], now "
-                      f"{db.get_state(conn, kept)['status']}.")
+        console.print(f"[green]Merged.[/green] Kept {choice}, now {db.get_state(conn, kept)['status']}.")
     console.print(f"\nMerged {merged} pair(s).")
 
 

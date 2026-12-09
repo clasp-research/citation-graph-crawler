@@ -66,7 +66,7 @@ Which record is kept, by default: the seed, else the published version (DOI, non
 Three ways duplicates get merged:
 - **Automatically**, when two records share a DOI or arXiv id.
 - **In review:** a paper that looks like a duplicate of one you've already decided on (similar title plus shared authors within 2 years, or an identical title) shows a yellow ⚠ banner naming it. Press `d` to merge them.
-- **`citecrawl duplicates`** goes through every suspected pair in the project, including pairs you've *both* already judged. It shows both records and asks: merge (`y`), merge but keep the other one (`s`), not duplicates (`n`, remembered so you aren't asked again), or decide later (`l`).
+- **`citecrawl duplicates`** goes through every suspected pair in the project, including pairs you've *both* already judged. It shows the two records numbered 1 and 2, with the suggested one to keep first, and asks: keep `1` (Enter), keep `2`, `n` not the same paper (remembered, so you aren't asked again), or `l` decide later.
 
 **Missing references.** Semantic Scholar's reference lists have gaps:
 - Some publishers (IEEE, for example) withhold reference lists entirely.

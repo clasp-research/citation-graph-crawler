@@ -120,8 +120,9 @@ def test_duplicates_command(tmp_path):
     conn = db.connect(path)
     vimz(conn)
     r = runner.invoke(app, ["duplicates", "--db", path], input="l\n")
-    assert "Keep" in r.output and "Merge into it" in r.output and db.get_state(conn, "pre")["status"] == "relevant"
-    r = runner.invoke(app, ["duplicates", "--db", path], input="y\n")
+    assert "← suggested" in r.output and "Keep [1] / keep [2]" in r.output
+    assert db.get_state(conn, "pre")["status"] == "relevant"
+    r = runner.invoke(app, ["duplicates", "--db", path], input="\n")   # Enter = keep 1
     assert "Merged 1 pair" in r.output and db.canonical(conn, "pre") == "pub"
     assert "No suspected duplicates" in runner.invoke(app, ["duplicates", "--db", path]).output
 
@@ -130,7 +131,7 @@ def test_duplicates_command_swap_and_reject(tmp_path):
     path = str(tmp_path / "p.db")
     conn = db.connect(path)
     vimz(conn)
-    runner.invoke(app, ["duplicates", "--db", path], input="s\n")
+    runner.invoke(app, ["duplicates", "--db", path], input="x\n2\n")  # invalid answer, then keep 2
     assert db.canonical(conn, "pub") == "pre" and db.get_state(conn, "pre")["status"] == "seed"
     path2 = str(tmp_path / "q.db")
     conn2 = db.connect(path2)

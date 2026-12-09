@@ -6,6 +6,8 @@ review UI have the database open at the same time.
 from __future__ import annotations
 
 import json
+import zlib
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -105,6 +107,9 @@ LEFT JOIN (
 """
 
 
+SCHEMA_HASH = zlib.crc32((SCHEMA + VIEWS).encode()) & 0x7FFFFFFF
+
+
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -114,9 +119,14 @@ def connect(path: str | Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
-    _migrate(conn)
-    conn.executescript(SCHEMA)
-    conn.executescript(VIEWS)
+    # Only touch the schema when it changed: opening a project must not need the
+    # write lock, or `review` would block while `crawl`/`auto` is writing.
+    if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_HASH:
+        _migrate(conn)
+        conn.executescript(SCHEMA)
+        conn.executescript(VIEWS)
+        conn.execute(f"PRAGMA user_version = {SCHEMA_HASH}")
+        conn.commit()
     return conn
 
 
@@ -281,6 +291,11 @@ def find_papers(conn, identifier: str, limit: int = 20) -> list[sqlite3.Row]:
 
     base = ("SELECT p.*, s.status, s.depth, s.expanded_at FROM papers p "
             "JOIN paper_state s ON s.paper_id = p.id ")
+    ident = identifier.strip().lower()
+    if re.fullmatch(r"[0-9a-f]{6,39}", ident):  # short S2 id prefix, as shown in triage output
+        rows = conn.execute(base + "WHERE p.id LIKE ?", (ident + "%",)).fetchall()
+        if rows:
+            return rows
     norm = normalize_id(identifier)
     if norm is not None:
         kind, _, value = norm.partition(":") if ":" in norm else ("ID", "", norm)

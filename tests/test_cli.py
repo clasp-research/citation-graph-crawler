@@ -91,3 +91,25 @@ def test_find_papers_by_doi(tmp_path):
     assert [r["id"] for r in db.find_papers(conn, "10.1234/abc")] == ["0" * 40]
     assert [r["id"] for r in db.find_papers(conn, "https://doi.org/10.1234/ABC")] == ["0" * 40]
     assert [r["id"] for r in db.find_papers(conn, "0" * 40)] == ["0" * 40]
+
+
+def test_relabel_by_id_prefix_and_review(tmp_path):
+    from citecrawl.models import Paper
+    path = str(tmp_path / "q.db")
+    conn = db.connect(path)
+    pid = "3815339f8d7254a688592b71b14f4a29de5d382a"
+    db.upsert_paper(conn, Paper(id=pid, title="HyperVerITAS"))
+    db.insert_state(conn, pid, "pending", 1, None)
+    db.judge(conn, pid, "relevant", judge_name="llm:x")
+    r = runner.invoke(app, ["relabel", "3815339f", "review", "--db", path])
+    assert r.exit_code == 0 and "review queue" in r.output
+    assert db.get_state(conn, pid)["status"] == "unsure"
+    assert [x["id"] for x in db.review_queue(conn, limit=5)] == [pid]
+    # a later LLM verdict can't override the human 'review'
+    db.judge(conn, pid, "irrelevant", judge_name="llm:x")
+    assert db.get_state(conn, pid)["status"] == "unsure"
+def test_status_shows_papers_to_crawl(tmp_path):
+    path = _project(tmp_path)          # 'a' is relevant but not yet crawled
+    r = runner.invoke(app, ["status", "--db", path])
+    line = next(l for l in r.output.splitlines() if "to crawl" in l)
+    assert " 1 " in line

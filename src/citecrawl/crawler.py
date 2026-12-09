@@ -108,12 +108,17 @@ def expand(conn: sqlite3.Connection, source: CitationSource, paper_id: str,
     depth = state["depth"] + 1
     res = ExpandResult(paper_id)
 
-    for ref in _references(conn, source, paper_id, res, ref_fallback):
+    # Network first, then all writes in one short transaction, so the write lock
+    # is never held during API calls or rate-limit waits (other processes, like
+    # `review`, need it too).
+    refs = _references(conn, source, paper_id, res, ref_fallback)
+    citers = list(source.citations(paper_id))
+
+    for ref in refs:
         res.references += 1
         db.add_edge(conn, paper_id, ref.id)
         res.new_pending += _record_neighbour(conn, ref, paper_id, depth, "pending")
 
-    citers = list(source.citations(paper_id))
     res.citations = len(citers)
     for c in citers:
         db.upsert_paper(conn, c)
@@ -143,7 +148,8 @@ def expand(conn: sqlite3.Connection, source: CitationSource, paper_id: str,
 def crawl(conn: sqlite3.Connection, source: CitationSource, max_depth: int | None = None,
           max_citations: int | None = None,
           on_progress: Callable[[int, int, sqlite3.Row], None] | None = None,
-          ref_fallback: RefFallback | None = None, refetch: bool = False) -> CrawlResult:
+          ref_fallback: RefFallback | None = None, refetch: bool = False,
+          on_expanded: Callable[[ExpandResult], None] | None = None) -> CrawlResult:
     """Expand every seed/relevant paper that hasn't been expanded yet (one round).
     With refetch=True, also re-expand ones already done (S2 responses are cached,
     so this mainly re-runs the reference fallback)."""
@@ -152,7 +158,10 @@ def crawl(conn: sqlite3.Connection, source: CitationSource, max_depth: int | Non
     for i, row in enumerate(todo):
         if on_progress:
             on_progress(i, len(todo), row)
-        result.expanded.append(expand(conn, source, row["paper_id"], max_citations, ref_fallback))
+        e = expand(conn, source, row["paper_id"], max_citations, ref_fallback)
+        result.expanded.append(e)
+        if on_expanded:
+            on_expanded(e)
     return result
 
 

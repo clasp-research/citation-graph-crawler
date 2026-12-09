@@ -28,11 +28,38 @@ def open_db(path: Path, must_exist: bool = True):
     return db.connect(path)
 
 
-def source(conn):
+def _expansion_summary(e, openalex: bool = True) -> str:
+    notes = []
+    if e.refs_elided:
+        notes.append("publisher withholds refs from S2")
+    if e.refs_unresolved:
+        notes.append(f"{e.refs_unresolved} refs unmatched in S2")
+    if e.refs_recovered:
+        notes.append(f"[green]+{e.refs_recovered} via OpenAlex[/green]")
+    elif (e.refs_elided or e.refs_unresolved) and openalex:
+        notes.append("OpenAlex found nothing extra")
+    note = f" [yellow]({'; '.join(notes)})[/yellow]" if notes else ""
+    msg = f"{e.references} refs{note}, {e.citations} citers → {e.new_pending} new to review"
+    if e.deferred:
+        msg += f" ([yellow]{e.deferred} deferred by --max-citations[/yellow])"
+    return msg
+
+
+LABEL_COLORS = {"relevant": "green", "irrelevant": "red", "unsure": "yellow"}
+
+
+def _verdict_line(conn, v) -> str:
+    """'[3815339f] relevant   Title…  reason' — the id prefix works with `relabel`."""
+    title = (db.get_paper(conn, v.paper_id)["title"] or v.paper_id)[:70]
+    c = LABEL_COLORS[v.label]
+    return f"[dim]\\[{v.paper_id[:8]}][/dim] [{c}]{v.label:<10}[/{c}] {title}  [dim]{v.reason[:100]}[/dim]"
+
+
+def source(conn, on_wait=None):
     from .sources.semantic_scholar import SemanticScholar
     if not os.environ.get("S2_API_KEY"):
         console.print("[dim]No S2_API_KEY set; using the shared public rate limit (may be slow).[/dim]")
-    return SemanticScholar(conn, on_wait=lambda msg: console.print(f"[yellow]⏳ {msg}[/yellow]"))
+    return SemanticScholar(conn, on_wait=on_wait or (lambda msg: console.print(f"[yellow]⏳ {msg}[/yellow]")))
 
 
 @app.command()
@@ -110,20 +137,7 @@ def crawl(max_depth: Annotated[Optional[int], typer.Option(help="Don't expand pa
         raise
     dups = dedup.sweep(conn)
     for e in result.expanded:
-        notes = []
-        if e.refs_elided:
-            notes.append("publisher withholds refs from S2")
-        if e.refs_unresolved:
-            notes.append(f"{e.refs_unresolved} refs unmatched in S2")
-        if e.refs_recovered:
-            notes.append(f"[green]+{e.refs_recovered} via OpenAlex[/green]")
-        elif (e.refs_elided or e.refs_unresolved) and openalex:
-            notes.append("OpenAlex found nothing extra")
-        note = f" [yellow]({'; '.join(notes)})[/yellow]" if notes else ""
-        msg = f"    {e.references} refs{note}, {e.citations} citers → {e.new_pending} new to review"
-        if e.deferred:
-            msg += f" ([yellow]{e.deferred} deferred by --max-citations[/yellow])"
-        console.print(msg)
+        console.print("    " + _expansion_summary(e, openalex))
     if dups:
         console.print(f"Hid {dups} duplicate record(s) of already-decided papers (e.g. preprints).")
     pending = db.status_counts(conn)["pending"]
@@ -171,9 +185,11 @@ def _print_status(conn, path: Path | None = None):
         "deferred": "cut by --max-citations (not queued)",
         "duplicate": "same DOI/arXiv id as a decided paper (hidden)",
     }
-    for s in db.STATUSES:
-        if c[s] or s in ("seed", "pending", "relevant", "irrelevant"):
-            t.add_row(s, str(c[s]), meaning[s])
+    shown = [s for s in db.STATUSES if c[s] or s in ("seed", "pending", "relevant", "irrelevant")]
+    for i, s in enumerate(shown):
+        t.add_row(s, str(c[s]), meaning[s], end_section=(i == len(shown) - 1))
+    t.add_row("to crawl", str(len(db.to_expand(conn))),
+              "seed/relevant papers whose refs & citations aren't fetched yet")
     console.print(t)
 
     last_crawl = conn.execute("SELECT MAX(expanded_at) t FROM paper_state").fetchone()["t"]
@@ -191,7 +207,7 @@ def _print_status(conn, path: Path | None = None):
     if c["pending"] or c["unsure"]:
         parts = [f"{c['pending']} pending"] if c["pending"] else []
         if c["unsure"]:
-            parts.append(f"{c['unsure']} the LLM was unsure about")
+            parts.append(f"{c['unsure']} {'papers ' if not parts else ''}the LLM was unsure about")
         steps.append(f"Review {' + '.join(parts)}: [b]citecrawl review[/b]")
     if unexpanded:
         steps.append(f"Fetch citations for {unexpanded} seed/relevant papers not yet expanded: "
@@ -271,12 +287,10 @@ def triage(model: Annotated[Optional[str], typer.Option(help="Any LiteLLM model 
         raise typer.Exit(0)
     db.set_setting(conn, "llm_model", model)
 
-    colors = {"relevant": "green", "irrelevant": "red", "unsure": "yellow"}
+    colors = LABEL_COLORS
 
     def show(v, i, n):
-        title = (db.get_paper(conn, v.paper_id)["title"] or v.paper_id)[:70]
-        console.print(f"[{i}/{n}] [{colors[v.label]}]{v.label:<10}[/{colors[v.label]}] {title}  "
-                      f"[dim]{v.reason[:100]}[/dim]")
+        console.print(f"[{i}/{n}] " + _verdict_line(conn, v))
 
     def err(pid, e):
         console.print(f"[red]✗[/red] {pid}: {str(e)[:150]}")
@@ -304,12 +318,168 @@ def triage(model: Annotated[Optional[str], typer.Option(help="Any LiteLLM model 
 
 
 @app.command()
+def auto(model: Annotated[Optional[str], typer.Option(help="LiteLLM model string (default: the last one used, else anthropic/claude-opus-5-5).")] = None,
+         mode: Annotated[str, typer.Option(help="Triage mode. hybrid: unsure papers wait for you. auto: unsure counts as irrelevant.")] = "hybrid",
+         budget: Annotated[float, typer.Option(help="Stop once this run's LLM spending reaches this many dollars.")] = 5.0,
+         max_citations: Annotated[Optional[int], typer.Option(help="Keep at most N citing papers per paper (rest deferred).")] = 500,
+         max_depth: Annotated[Optional[int], typer.Option(help="Don't expand papers this many hops from a seed.")] = None,
+         openalex: Annotated[bool, typer.Option(help="Use OpenAlex to fill in references Semantic Scholar is missing.")] = True,
+         concurrency: Annotated[int, typer.Option(help="Parallel LLM requests.")] = 4,
+         yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip the settings confirmation.")] = False,
+         notify: Annotated[bool, typer.Option(help="Ping when the run stops.")] = True,
+         db_path: DbOpt = DEFAULT_DB):
+    """Loop crawl → LLM triage → crawl … until only human review is left (or the budget runs out)."""
+    from datetime import datetime
+
+    from . import triage as tr
+    from .notify import notify as send_notification
+    from .sources.semantic_scholar import S2Error
+
+    if mode not in tr.MODES:
+        console.print(f"[red]--mode must be one of: {', '.join(tr.MODES)}[/red]")
+        raise typer.Exit(1)
+    conn = open_db(db_path)
+    topic_text = db.get_setting(conn, "topic")
+    if not topic_text:
+        console.print("[red]Set a topic first:[/red] [b]citecrawl topic \"...\"[/b]")
+        raise typer.Exit(1)
+    if db.status_counts(conn)["seed"] == 0:
+        console.print("[red]No seed papers yet:[/red] [b]citecrawl seed <DOI | arXiv id | title> ...[/b]")
+        raise typer.Exit(1)
+    model = model or db.get_setting(conn, "llm_model") or tr.DEFAULT_MODEL
+
+    # ---------------------------------------------------------------- preflight
+    system = tr.build_system_prompt(conn, topic_text)
+    pending_now = tr.candidates(conn, model)
+    est = tr.estimate(conn, pending_now, model, system) if pending_now else None
+    to_crawl_now = len(db.to_expand(conn, max_depth))
+    priced = tr.estimate(conn, [], model, system).cost is not None
+    t = Table(show_header=False, box=None, padding=(0, 2))
+    t.add_column(style="b")
+    t.add_column(overflow="fold")
+    t.add_row("Topic", topic_text)
+    t.add_row("Model", model)
+    t.add_row("Triage mode", "hybrid — unsure papers wait for your review" if mode == "hybrid"
+              else "auto — unsure counts as irrelevant")
+    t.add_row("Budget", f"${budget:.2f} of LLM spending for this run" + ("" if priced else
+              "  [yellow](model isn't in LiteLLM's price table: spending can't be tracked, so the budget won't stop the run)[/yellow]"))
+    t.add_row("Crawl", f"max {max_citations} citers/paper · depth {'unlimited' if max_depth is None else max_depth} · "
+              f"OpenAlex fallback {'on' if openalex else 'off'} · "
+              f"S2 API key {'set' if os.environ.get('S2_API_KEY') else '[yellow]not set (slow)[/yellow]'}")
+    now_line = f"{to_crawl_now} papers to crawl, {len(pending_now)} pending papers to triage"
+    if est is not None and est.cost is not None:
+        now_line += f" (~${est.cost:.2f} for those; each round adds more)"
+    t.add_row("Right now", now_line)
+    t.add_row("Database", str(db_path))
+    console.print(t)
+    console.print("[dim]Review in parallel with `citecrawl review` in another terminal; "
+                  "your verdicts override the LLM's. Ctrl-C stops safely.[/dim]")
+    if not yes and not typer.confirm("Start?", default=False):
+        raise typer.Exit(0)
+    db.set_setting(conn, "llm_model", model)
+
+    # ---------------------------------------------------------------- loop
+    round_no = 0
+    spent = 0.0
+    totals = {"expanded": 0, "relevant": 0, "irrelevant": 0, "unsure": 0}
+    failures: dict[str, int] = {}
+
+    def log(msg: str) -> None:
+        console.print(f"[dim]{datetime.now():%H:%M:%S}[/dim] [cyan]r{round_no}[/cyan] {msg}")
+
+    def finish(title: str, message: str, code: int = 0) -> None:
+        c = db.status_counts(conn)
+        console.print()
+        log(f"[b]{title}[/b] after {round_no} round(s): crawled {totals['expanded']} papers; LLM marked "
+            f"{totals['relevant']} relevant, {totals['irrelevant']} irrelevant, {totals['unsure']} unsure; "
+            f"spent ${spent:.2f} of ${budget:.2f}.")
+        waiting = c["pending"] + c["unsure"]
+        if waiting:
+            log(f"{waiting} papers are waiting for your review → [b]citecrawl review[/b]")
+        if notify:
+            send_notification(f"citecrawl: {title}", message)
+        _print_status(conn, db_path)
+        raise typer.Exit(code)
+
+    src = source(conn, on_wait=lambda msg: log(f"[yellow]⏳ {msg}[/yellow]"))
+    fallback = None
+    if openalex:
+        from .sources.openalex import OpenAlex
+        fallback = crawler.make_ref_fallback(src, OpenAlex(conn))
+
+    try:
+        while True:
+            round_no += 1
+            # -- crawl
+            todo = db.to_expand(conn, max_depth)
+            if todo:
+                log(f"[b]crawling {len(todo)} paper(s)[/b]")
+
+                def progress(i, total, row):
+                    p = db.get_paper(conn, row["paper_id"])
+                    log(f"crawl {i + 1}/{total} · {(p['title'] or row['paper_id'])[:80]}")
+
+                def expanded(e):
+                    log("    " + _expansion_summary(e, openalex))
+
+                result = crawler.crawl(conn, src, max_depth, max_citations, on_progress=progress,
+                                       ref_fallback=fallback, on_expanded=expanded)
+                totals["expanded"] += len(result.expanded)
+                if n := dedup.sweep(conn):
+                    log(f"hid {n} duplicate record(s)")
+
+            # -- triage
+            rows = [r for r in tr.candidates(conn, model) if failures.get(r["id"], 0) < 2]
+            if not todo and not rows:
+                finish("done", "Nothing left for auto mode; the rest is up to you.")
+            if rows:
+                remaining = budget - spent
+                if priced and remaining <= 0:
+                    finish("budget reached", f"Spent ${spent:.2f}. Rerun with a larger --budget to continue.")
+                e = tr.estimate(conn, rows, model, system)
+                log(f"[b]triaging {len(rows)} paper(s)[/b]"
+                    + (f" (est. ${e.cost:.2f}; ${remaining:.2f} of budget left)" if e.cost is not None else ""))
+
+                def show(v, i, n):
+                    log(f"triage {i}/{n} " + _verdict_line(conn, v))
+
+                def err(pid, ex):
+                    failures[pid] = failures.get(pid, 0) + 1
+                    log(f"[red]✗ {pid[:8]}: {str(ex)[:120]}[/red]")
+
+                res = tr.run(conn, rows, model, system, mode, concurrency, on_verdict=show, on_error=err,
+                             max_cost=remaining if priced else None)
+                spent += res.cost
+                for v in res.verdicts:
+                    totals[v.label] += 1
+                dedup.sweep(conn)
+                c = db.status_counts(conn)
+                log(f"round {round_no} done · spent ${spent:.2f}/${budget:.2f} · "
+                    f"{c['relevant'] + c['seed']} relevant, {c['irrelevant']} irrelevant, "
+                    f"{c['pending'] + c['unsure']} waiting for you, {len(db.to_expand(conn, max_depth))} to crawl next")
+                if res.stopped_for_budget:
+                    finish("budget reached", f"Spent ${spent:.2f}. Rerun with a larger --budget to continue.")
+    except KeyboardInterrupt:
+        console.print()
+        log("[yellow]Stopped by you. Everything so far is saved; run `citecrawl auto` again to continue.[/yellow]")
+        raise typer.Exit(130)
+    except S2Error as ex:
+        log(f"[red]Semantic Scholar error:[/red] {ex}")
+        finish("stopped on an error", "Semantic Scholar error; see the terminal.", 2)
+    except typer.Exit:
+        raise
+    except Exception as ex:
+        log(f"[red]LLM error ({type(ex).__name__}):[/red] {str(ex)[:500]}")
+        finish("stopped on an error", "LLM error; see the terminal.", 2)
+
+
+@app.command()
 def relabel(paper: Annotated[str, typer.Argument(help="S2 id, DOI, arXiv id, or part of the title.")],
-            label: Annotated[str, typer.Argument(help="relevant or irrelevant")],
+            label: Annotated[str, typer.Argument(help="relevant, irrelevant, or review (send it back to your review queue)")],
             db_path: DbOpt = DEFAULT_DB):
     """Change your verdict on a paper you've already reviewed (or that's still pending)."""
-    if label not in ("relevant", "irrelevant"):
-        console.print("[red]Label must be 'relevant' or 'irrelevant'.[/red]")
+    if label not in ("relevant", "irrelevant", "review"):
+        console.print("[red]Label must be 'relevant', 'irrelevant', or 'review'.[/red]")
         raise typer.Exit(1)
     conn = open_db(db_path)
     matches = db.find_papers(conn, paper)
@@ -330,12 +500,15 @@ def relabel(paper: Annotated[str, typer.Argument(help="S2 id, DOI, arXiv id, or 
         console.print("[yellow]That's a seed paper; seeds are always treated as relevant.[/yellow]")
         raise typer.Exit(1)
     old = row["status"]
-    if old == label:
+    # 'review' = a human "unsure": back into the review queue, still beats the LLM
+    stored = "unsure" if label == "review" else label
+    if old == stored:
         console.print(f"Already {label}: {row['title']}")
         return
-    db.judge(conn, row["id"], label, reason="relabel")
+    db.judge(conn, row["id"], stored, reason="relabel")
     hidden = dedup.sweep(conn, [row["id"]])
-    console.print(f"[b]{row['title']}[/b]\n  {old} → [b]{label}[/b]")
+    console.print(f"[b]{row['title']}[/b]\n  {old} → [b]{label}[/b]"
+                  + ("  (it's back in your review queue)" if label == "review" else ""))
     if hidden:
         console.print(f"  Hid {hidden} duplicate record(s) of this paper.")
     if label == "relevant" and not row["expanded_at"]:

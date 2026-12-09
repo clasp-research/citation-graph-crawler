@@ -89,6 +89,7 @@ class Verdict:
 class TriageResult:
     verdicts: list[Verdict] = field(default_factory=list)
     failures: list[tuple[str, str]] = field(default_factory=list)  # (paper_id, error)
+    stopped_for_budget: bool = False
 
     @property
     def cost(self) -> float:
@@ -166,10 +167,13 @@ def judge_one(model: str, system: str, user: str, completion=None) -> tuple[str,
 
 
 def run(conn: sqlite3.Connection, rows, model: str, system: str, mode: str = "hybrid",
-        concurrency: int = 4, completion=None,
+        concurrency: int = 4, completion=None, max_cost: float | None = None,
         on_verdict: Callable[[Verdict, int, int], None] | None = None,
         on_error: Callable[[str, Exception], None] | None = None) -> TriageResult:
-    """Judge `rows` in parallel; all DB writes happen on this thread."""
+    """Judge `rows` in parallel; all DB writes happen on this thread.
+    With max_cost, stop submitting work once the actual cost reaches it (requests
+    already in flight still finish and are recorded, so it can overshoot by up to
+    `concurrency` requests)."""
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
     result = TriageResult()
@@ -180,6 +184,8 @@ def run(conn: sqlite3.Connection, rows, model: str, system: str, mode: str = "hy
         try:
             for fut in as_completed(futures):
                 pid = futures[fut]
+                if fut.cancelled():
+                    continue
                 try:
                     label, reason, cost = fut.result()
                 except Exception as e:  # one bad response shouldn't stop the run
@@ -196,6 +202,10 @@ def run(conn: sqlite3.Connection, rows, model: str, system: str, mode: str = "hy
                 result.verdicts.append(v)
                 if on_verdict:
                     on_verdict(v, len(result.verdicts) + len(result.failures), len(rows))
+                if max_cost is not None and result.cost >= max_cost and not result.stopped_for_budget:
+                    result.stopped_for_budget = True
+                    for f in futures:
+                        f.cancel()
         except BaseException:
             for f in futures:
                 f.cancel()

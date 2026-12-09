@@ -38,6 +38,10 @@ def _expansion_summary(e, openalex: bool = True) -> str:
         notes.append(f"[green]+{e.refs_recovered} via OpenAlex[/green]")
     elif (e.refs_elided or e.refs_unresolved) and openalex:
         notes.append("OpenAlex found nothing extra")
+    if getattr(e, "refs_title_matched", 0):
+        notes.append(f"[green]+{e.refs_title_matched} via ePrint titles[/green]")
+    if getattr(e, "refs_eprint_stubs", 0):
+        notes.append(f"[green]+{e.refs_eprint_stubs} ePrint-only (not on S2; can't be crawled)[/green]")
     note = f" [yellow]({'; '.join(notes)})[/yellow]" if notes else ""
     msg = f"{e.references} refs{note}, {e.citations} citers → {e.new_pending} new to review"
     if e.deferred:
@@ -55,6 +59,21 @@ def _verdict_line(conn, v) -> str:
     return f"[dim]\\[{v.paper_id[:8]}][/dim] [{c}]{v.label:<10}[/{c}] {title}  [dim]{v.reason[:100]}[/dim]"
 
 
+def _title_matcher(conn, src, log):
+    """The project's title matcher if `init --include-eprint` turned it on, refreshing
+    the ePrint listing first when it's over a week old."""
+    if db.get_setting(conn, "include_eprint") != "1":
+        return None
+    from .sources import eprint
+    if eprint.is_stale(conn):
+        try:
+            n = eprint.refresh(conn)
+            log(f"[dim]Refreshed the ePrint title listing ({n:,} papers).[/dim]")
+        except Exception as e:  # stale listing still works; don't block the crawl
+            log(f"[yellow]Couldn't refresh the ePrint listing ({e}); using the stored copy.[/yellow]")
+    return crawler.make_title_matcher(src, eprint.EprintIndex(conn))
+
+
 def source(conn, on_wait=None):
     from .sources.semantic_scholar import SemanticScholar
     if not os.environ.get("S2_API_KEY"):
@@ -63,17 +82,30 @@ def source(conn, on_wait=None):
 
 
 @app.command()
-def init(path: Annotated[Path, typer.Argument()] = DEFAULT_DB):
-    """Create a new project database."""
-    if path.exists():
+def init(path: Annotated[Path, typer.Argument()] = DEFAULT_DB,
+         include_eprint: Annotated[bool, typer.Option("--include-eprint", help="Recover IACR ePrint papers that S2 lists without a link, by matching against the ePrint title listing (~7 MB download, one request). Can be run on an existing project.")] = False):
+    """Create a new project database (or change settings on an existing one)."""
+    existed = path.exists()
+    conn = open_db(path, must_exist=False)
+    if existed and not include_eprint:
         console.print(f"{path} already exists; leaving it as is.")
-    open_db(path, must_exist=False).close()
-    console.print(f"Initialized [b]{path}[/b]. Next: [b]citecrawl --db {path} seed <DOI|arXiv id|title> ...[/b]"
-                  if path != DEFAULT_DB else f"Initialized [b]{path}[/b]. Next: [b]citecrawl seed <DOI|arXiv id|title> ...[/b]")
+    elif not existed:
+        console.print(f"Initialized [b]{path}[/b].")
+    if include_eprint:
+        from .sources import eprint
+        console.print("Downloading the IACR ePrint title listing…")
+        n = eprint.refresh(conn)
+        db.set_setting(conn, "include_eprint", "1")
+        console.print(f"ePrint recovery is on: {n:,} ePrint titles stored. "
+                      "`crawl` and `auto` will use it automatically and refresh it weekly.")
+    if not existed:
+        nxt = "citecrawl seed <DOI|arXiv id|title> ..." if path == DEFAULT_DB else f"citecrawl seed --db {path} <DOI|arXiv id|title> ..."
+        console.print(f"Next: [b]{nxt}[/b]")
+    conn.close()
 
 
 @app.command()
-def seed(ids: Annotated[Optional[list[str]], typer.Argument(help="DOIs, arXiv ids, S2 ids/URLs, or titles.")] = None,
+def seed(ids: Annotated[Optional[list[str]], typer.Argument(help="DOIs, arXiv ids, IACR ePrint ids (2021/370), S2 ids/URLs, or titles.")] = None,
          file: Annotated[Optional[Path], typer.Option("--file", "-f", help="File with one identifier per line.")] = None,
          db_path: DbOpt = DEFAULT_DB):
     """Add starter papers."""
@@ -85,11 +117,46 @@ def seed(ids: Annotated[Optional[list[str]], typer.Argument(help="DOIs, arXiv id
         raise typer.Exit(1)
     conn = open_db(db_path)
     src = source(conn)
+    from .sources import eprint
+    eprint_ids = {i: eprint.parse_eprint_id(i) for i in idents}
+    eprint_ids = {i: e for i, e in eprint_ids.items() if e}
+    results: dict[str, object] = {}
+    notes: dict[str, str] = {}
+    if eprint_ids and db.get_setting(conn, "include_eprint") != "1":
+        console.print("ePrint ids need ePrint support, which is off for this project. Turning it on downloads "
+                      "the IACR ePrint title listing (~7 MB, one request) and also makes crawls recover ePrint "
+                      "papers that Semantic Scholar lists without a link (same as `citecrawl init --include-eprint`).")
+        if typer.confirm("Turn on ePrint support?", default=True):
+            db.set_setting(conn, "include_eprint", "1")
+        else:
+            for ident in eprint_ids:
+                results[ident] = None
+                notes[ident] = "ePrint support is off"
+            eprint_ids = {}
+    if eprint_ids:
+        if eprint.is_stale(conn):
+            console.print("Downloading the IACR ePrint title listing…")
+            n = eprint.refresh(conn)
+            console.print(f"ePrint support is on: {n:,} ePrint titles stored.")
+        by_eid = eprint.resolve_ids(conn, src, list(dict.fromkeys(eprint_ids.values())))
+        for ident, eid in eprint_ids.items():
+            paper = by_eid.get(eid)
+            if paper is None and (stub := eprint.stub_for_id(conn, eid)) is not None:
+                paper = stub
+                console.print(f"[yellow]ePrint {eid} isn't on Semantic Scholar, so it's added as an ePrint-only "
+                              "seed: its references and citations can't be crawled.[/yellow]")
+            results[ident] = crawler._store_seed(conn, paper)
+            if results[ident] is None:
+                notes[ident] = f"no ePrint paper {eid} in the listing"
+    others = [i for i in idents if i not in results and not eprint.parse_eprint_id(i)]
+    if others:
+        results.update(zip(others, crawler.add_seeds(conn, src, others)))
     failed = 0
-    for ident, p in zip(idents, crawler.add_seeds(conn, src, idents)):
+    for ident in idents:
+        p = results[ident]
         if p is None:
             failed += 1
-            console.print(f"[red]✗ not found:[/red] {ident}")
+            console.print(f"[red]✗ not found:[/red] {ident}" + (f" ({notes[ident]})" if ident in notes else ""))
         else:
             console.print(f"[green]✓[/green] {p.title} ({p.year})")
     if n := dedup.sweep(conn):
@@ -130,7 +197,8 @@ def crawl(max_depth: Annotated[Optional[int], typer.Option(help="Don't expand pa
             from .sources.openalex import OpenAlex
             fallback = crawler.make_ref_fallback(src, OpenAlex(conn))
         result = crawler.crawl(conn, src, max_depth, max_citations, on_progress=progress,
-                               ref_fallback=fallback, refetch=refetch_refs)
+                               ref_fallback=fallback, refetch=refetch_refs,
+                               title_matcher=_title_matcher(conn, src, console.print))
     except S2Error:
         if notify and time.monotonic() - started > 10:
             send_notification("citecrawl: crawl stopped", "Semantic Scholar error; see the terminal.")
@@ -195,7 +263,11 @@ def _print_status(conn, path: Path | None = None):
     last_crawl = conn.execute("SELECT MAX(expanded_at) t FROM paper_state").fetchone()["t"]
     last_review = conn.execute(
         "SELECT MAX(created_at) t FROM judgments WHERE judge = 'human'").fetchone()["t"]
-    console.print(f"[dim]Last crawl: {_ago(last_crawl)} · last review: {_ago(last_review)}[/dim]\n")
+    extra = ""
+    if db.get_setting(conn, "include_eprint") == "1":
+        from .sources import eprint
+        extra = f" · ePrint listing: {eprint.count(conn):,} titles, updated {_ago(db.get_setting(conn, 'eprint_fetched_at'))}"
+    console.print(f"[dim]Last crawl: {_ago(last_crawl)} · last review: {_ago(last_review)}{extra}[/dim]\n")
 
     unexpanded = len(db.to_expand(conn))
     steps = []
@@ -365,6 +437,7 @@ def auto(model: Annotated[Optional[str], typer.Option(help="LiteLLM model string
               "  [yellow](model isn't in LiteLLM's price table: spending can't be tracked, so the budget won't stop the run)[/yellow]"))
     t.add_row("Crawl", f"max {max_citations} citers/paper · depth {'unlimited' if max_depth is None else max_depth} · "
               f"OpenAlex fallback {'on' if openalex else 'off'} · "
+              f"ePrint recovery {'on' if db.get_setting(conn, 'include_eprint') == '1' else 'off'} · "
               f"S2 API key {'set' if os.environ.get('S2_API_KEY') else '[yellow]not set (slow)[/yellow]'}")
     now_line = f"{to_crawl_now} papers to crawl, {len(pending_now)} pending papers to triage"
     if est is not None and est.cost is not None:
@@ -407,6 +480,8 @@ def auto(model: Annotated[Optional[str], typer.Option(help="LiteLLM model string
         from .sources.openalex import OpenAlex
         fallback = crawler.make_ref_fallback(src, OpenAlex(conn))
 
+    title_matcher = _title_matcher(conn, src, log)
+
     try:
         while True:
             round_no += 1
@@ -423,7 +498,8 @@ def auto(model: Annotated[Optional[str], typer.Option(help="LiteLLM model string
                     log("    " + _expansion_summary(e, openalex))
 
                 result = crawler.crawl(conn, src, max_depth, max_citations, on_progress=progress,
-                                       ref_fallback=fallback, on_expanded=expanded)
+                                       ref_fallback=fallback, on_expanded=expanded,
+                                       title_matcher=title_matcher)
                 totals["expanded"] += len(result.expanded)
                 if n := dedup.sweep(conn):
                     log(f"hid {n} duplicate record(s)")

@@ -56,6 +56,14 @@ CREATE TABLE IF NOT EXISTS paper_state (
 );
 CREATE INDEX IF NOT EXISTS paper_state_status ON paper_state(status);
 
+CREATE TABLE IF NOT EXISTS eprint_titles (   -- IACR ePrint listing, for --include-eprint
+    eprint_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    authors TEXT,
+    title_key TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS eprint_titles_key ON eprint_titles(title_key);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT

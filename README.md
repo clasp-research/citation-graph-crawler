@@ -134,7 +134,7 @@ Set up the LLM features (`triage`, `auto`) for this project. With no options, it
 | `--budget DOLLARS` | the **project budget**: a total cap on LLM spending across every `triage` and `auto` run. Restarting doesn't reset it. `0` removes it. |
 | `--model M` | the default model, e.g. `anthropic/claude-opus-5-5` (used if none is set), `anthropic/claude-haiku-5-5`, `openai/gpt-5`, `ollama/llama3.1` |
 
-Spending is tracked by recording the cost of each LLM verdict as it's made. LiteLLM computes that cost from the request's token counts and its price table, so it's a close estimate, not your provider's bill; check your provider's usage page for the real figure. Verdicts made before cost tracking existed aren't counted. If you used `triage` or `auto` earlier, set the budget lower by what you spent then. To see the tracked spending per model:
+Spending is tracked by recording the cost of each LLM verdict as it's made. LiteLLM computes that cost from the request's token counts and its price table, so it's a close estimate, not your provider's bill; check your provider's usage page for the real figure. To see the tracked spending per model:
 ```sh
 citecrawl sql "SELECT judge, COUNT(*), ROUND(SUM(cost), 2) FROM judgments WHERE judge LIKE 'llm:%' GROUP BY judge"
 ```

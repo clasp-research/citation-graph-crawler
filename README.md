@@ -35,7 +35,13 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
-`-e` (editable) means code changes take effect immediately, with no reinstall. Inside `.venv`, `citecrawl` only works after `source .venv/bin/activate` in each new terminal. To get the development version on your PATH everywhere instead, run `pipx install -e .` from the clone; after that, a `git pull` updates it.
+`-e` (editable) means code changes take effect immediately, with no reinstall. Inside `.venv`, `citecrawl` only works after `source .venv/bin/activate` in each new terminal.
+
+**To use your development copy from any terminal and folder**, without activating the venv, install the clone with pipx in editable mode:
+```sh
+pipx install -e ~/Documents/citation-graph-crawler    # path to your clone
+```
+After that, `citecrawl` always runs whatever is checked out in the clone, so `git pull` or switching branches updates it with no reinstall. If you've also installed the released version with pipx, `pipx uninstall citecrawl` first: only one can be installed under that name.
 
 ### Semantic Scholar API key
 

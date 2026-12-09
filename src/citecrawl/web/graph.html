@@ -8,13 +8,13 @@
 <style>
   :root {
     --bg: #fbfaf8; --panel: #ffffff; --text: #1d1d1f; --muted: #6b6b70; --line: #e4e2dd;
-    --edge: #b9b6ae; --accent: #2f5bd3; --relevant: #3f6fd8; --hub: #d9822b; --open: #8d8b85;
+    --edge: #b9b6ae; --accent: #2f5bd3; --relevant: #3f6fd8; --open: #8d8b85;
     --hole: #ffffff;
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
       --bg: #16171a; --panel: #1e1f23; --text: #ececef; --muted: #9b9ba3; --line: #2e2f35;
-      --edge: #4a4b52; --accent: #8aa8ff; --relevant: #6f95ff; --hub: #f0a050; --open: #8d8b85;
+      --edge: #4a4b52; --accent: #8aa8ff; --relevant: #6f95ff; --open: #8d8b85;
       --hole: #16171a;
     }
   }
@@ -37,7 +37,7 @@
   li.row:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
   .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; transform: translateY(1px); }
   .dot.relevant { background: var(--relevant); }
-  .dot.hub { border: 2px solid var(--hub); }
+  .dot.hub { border: 2px solid var(--relevant); }
   .dot.open { border: 2px dashed var(--open); }
   .count { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 22px; text-align: right; flex: none; }
   .legend-key { display: flex; gap: 14px; flex-wrap: wrap; color: var(--muted); font-size: 12px; margin-top: 10px; }
@@ -143,7 +143,7 @@ function render(data) {
           "border-width": 0, "label": "", "transition-property": "opacity", "transition-duration": "120ms" } },
       { selector: 'node[status = "seed"]', style: { "border-width": 3, "border-color": css("--text") } },
       { selector: 'node[tier = "hub"]', style: {
-          "background-color": css("--hole"), "border-width": 3, "border-color": css("--hub") } },
+          "background-color": css("--hole"), "border-width": 3, "border-color": css("--relevant") } },
       { selector: 'node[tier = "open"]', style: {
           "background-color": css("--hole"), "border-width": 2, "border-style": "dashed", "border-color": css("--open") } },
       { selector: "edge", style: {

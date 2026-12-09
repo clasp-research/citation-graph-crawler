@@ -120,6 +120,7 @@ def test_seed_by_eprint_id(tmp_path, monkeypatch):
                      [("2021/370", "Nova: Recursive Zero-Knowledge Arguments from Folding Schemes", "", "x"),
                       ("2017/099", "Some ePrint paper that S2 lacks", "", "y")])
     conn.commit()
+    db.set_setting(conn, "eprint_fetched_at", db.now())  # fresh: no download
     nova = Paper(id="nova", title="Nova: Recursive Zero-Knowledge Arguments from Folding Schemes", year=2021)
     queries = []
 
@@ -137,7 +138,8 @@ def test_seed_by_eprint_id(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cli, "source", lambda conn, on_wait=None: S2())
     r = CliRunner().invoke(app, ["seed", "2021/370", "https://eprint.iacr.org/2017/99", "eprint:2099/1",
-                                 "--db", str(path)])
+                                 "--db", str(path)], input="y\n")
+    assert "Turn on ePrint support" in r.output and db.get_setting(conn, "include_eprint") == "1"
     assert "✓ Nova" in r.output
     flat = " ".join(r.output.split())
     assert "S2 lacks”, but Semantic Scholar has no paper with that title" in flat
@@ -145,3 +147,39 @@ def test_seed_by_eprint_id(tmp_path, monkeypatch):
     assert r.exit_code == 1  # some seeds failed
     assert db.get_state(conn, "nova")["status"] == "seed"
     assert len([q for q in queries if not isinstance(q, tuple)]) == 1  # one batched search for both titles
+
+
+def test_eprint_seed_declined_skips_eprint_ids(tmp_path, monkeypatch):
+    from citecrawl import cli
+    path = tmp_path / "p.db"
+    conn = db.connect(path)
+    refreshed = []
+    monkeypatch.setattr(eprint, "refresh", lambda c, client=None: refreshed.append(1))
+
+    class S2:
+        def resolve_many(self, idents):
+            return [Paper(id="d", title="A DOI paper") for _ in idents]
+
+    monkeypatch.setattr(cli, "source", lambda conn, on_wait=None: S2())
+    r = CliRunner().invoke(app, ["seed", "2021/370", "10.1234/abcd", "--db", str(path)], input="n\n")
+    flat = " ".join(r.output.split())
+    assert "not found: 2021/370 (ePrint support is off)" in flat and "✓ A DOI paper" in flat
+    assert refreshed == [] and eprint.count(conn) == 0 and db.get_setting(conn, "include_eprint") is None
+
+
+def test_eprint_seed_no_prompt_when_on(tmp_path, monkeypatch):
+    from citecrawl import cli
+    path = tmp_path / "p.db"
+    conn = db.connect(path)
+    db.set_setting(conn, "include_eprint", "1")
+    db.set_setting(conn, "eprint_fetched_at", db.now())
+    conn.execute("INSERT INTO eprint_titles VALUES ('2021/370', 'Nova', '', 'nova')")
+    conn.commit()
+
+    class S2:
+        bulk_search = staticmethod(lambda q: [Paper(id="nova", title="Nova")])
+        search_title = staticmethod(lambda t: None)
+
+    monkeypatch.setattr(cli, "source", lambda conn, on_wait=None: S2())
+    r = CliRunner().invoke(app, ["seed", "2021/370", "--db", str(path)])
+    assert r.exit_code == 0 and "Turn on" not in r.output and "✓ Nova" in r.output

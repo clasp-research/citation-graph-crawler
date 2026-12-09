@@ -120,10 +120,22 @@ def seed(ids: Annotated[Optional[list[str]], typer.Argument(help="DOIs, arXiv id
     eprint_ids = {i: e for i, e in eprint_ids.items() if e}
     results: dict[str, object] = {}
     notes: dict[str, str] = {}
+    if eprint_ids and db.get_setting(conn, "include_eprint") != "1":
+        console.print("ePrint ids need ePrint support, which is off for this project. Turning it on downloads "
+                      "the IACR ePrint title listing (~7 MB, one request) and also makes crawls recover ePrint "
+                      "papers that Semantic Scholar lists without a link (same as `citecrawl init --include-eprint`).")
+        if typer.confirm("Turn on ePrint support?", default=True):
+            db.set_setting(conn, "include_eprint", "1")
+        else:
+            for ident in eprint_ids:
+                results[ident] = None
+                notes[ident] = "ePrint support is off"
+            eprint_ids = {}
     if eprint_ids:
-        if eprint.count(conn) == 0:
-            console.print("Downloading the IACR ePrint title listing to look up ePrint ids…")
-            eprint.refresh(conn)
+        if eprint.is_stale(conn):
+            console.print("Downloading the IACR ePrint title listing…")
+            n = eprint.refresh(conn)
+            console.print(f"ePrint support is on: {n:,} ePrint titles stored.")
         by_eid = eprint.resolve_ids(conn, src, list(dict.fromkeys(eprint_ids.values())))
         for ident, eid in eprint_ids.items():
             results[ident] = crawler._store_seed(conn, by_eid.get(eid))
@@ -131,7 +143,7 @@ def seed(ids: Annotated[Optional[list[str]], typer.Argument(help="DOIs, arXiv id
                 title = eprint.title_for(conn, eid)
                 notes[ident] = (f"ePrint {eid} is “{title}”, but Semantic Scholar has no paper with that title"
                                 if title else f"no ePrint paper {eid} in the listing")
-    others = [i for i in idents if i not in eprint_ids]
+    others = [i for i in idents if i not in results and not eprint.parse_eprint_id(i)]
     if others:
         results.update(zip(others, crawler.add_seeds(conn, src, others)))
     failed = 0

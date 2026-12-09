@@ -87,7 +87,7 @@ Create a project database. `--include-eprint` turns on ePrint recovery for the p
 ### `seed [IDS...] [-f FILE]`
 Add starter papers. An identifier can be a DOI (`10.…`, or a doi.org URL), an arXiv id (`arXiv:1706.03762`, `1706.03762`, or an arxiv.org URL), an IACR ePrint id (`2021/370`, `eprint:2021/370`, or an eprint.iacr.org URL), a Semantic Scholar id or URL, or a title.
 
-ePrint ids are resolved through the ePrint title listing: the id's title is looked up locally, then searched on S2, with all ePrint seeds sharing one batched request. If the project doesn't have the listing yet, it's downloaded once (one ~7 MB request). This doesn't turn on `--include-eprint`. `-f` reads one identifier per line (lines starting with `#` are ignored). DOI, arXiv and S2 ids are looked up in a single batch request; titles take one request each.
+ePrint ids need ePrint support (`init --include-eprint`). If it's off, `seed` asks whether to turn it on. If you say no, the ePrint ids are skipped and everything else is seeded. ePrint ids are resolved through the ePrint title listing: the id's title is looked up locally, then searched on S2, with all ePrint seeds sharing one batched request. `-f` reads one identifier per line (lines starting with `#` are ignored). DOI, arXiv and S2 ids are looked up in a single batch request; titles take one request each.
 
 ### `crawl`
 Fetch references and citations for every seed and relevant paper that hasn't been crawled yet.

@@ -69,7 +69,7 @@ citecrawl review                     # in another terminal, any time; your verdi
 
 When this happens, `crawl` fetches the paper's reference list from OpenAlex by DOI and converts the DOIs to S2 papers with one batch request. The crawl output shows what happened, e.g. `27 refs (publisher withholds refs from S2; +27 via OpenAlex)`.
 
-The references still missing after that usually have no DOI, such as IACR ePrint-only papers. S2 can't look those up by ePrint ID, so they can only be found by title, at one request each.
+The references still missing after that usually have no DOI, such as IACR ePrint-only papers (S2 can't look those up by ePrint ID). `crawl --match-titles` tries to match them by title. It discards strings that don't look like paper titles and cleans up the rest (strips leading years, splits run-together words). It then searches S2 for many titles per request, and looks up any leftovers one at a time. A match is accepted only if its title agrees with the original string once spacing, case and punctuation are ignored.
 
 **Caching.** Every API response is saved in the project database, so re-runs, resuming after Ctrl-C or a crash, and `--refetch-refs` only send requests for new work.
 
@@ -91,8 +91,9 @@ Fetch references and citations for every seed and relevant paper that hasn't bee
 | `--max-citations N` | keep at most N citing papers per paper (default 500). The rest become `deferred`. Citers are ranked by how many relevant papers they're linked to, then by citation count. S2 returns at most ~10,000 citers for any paper. |
 | `--include-deferred` | move all deferred papers into the review queue |
 | `--max-depth D` | don't crawl papers more than D hops from a seed |
-| `--refetch-refs` | also re-check papers that were already crawled, for example to pick up the OpenAlex fallback |
+| `--refetch-refs` | also re-check papers that were already crawled, for example to pick up the OpenAlex or title-matching fallbacks |
 | `--no-openalex` | don't fill gaps from OpenAlex |
+| `--match-titles` | match leftover unmatched references by title. Opt-in; costs about one S2 request per unmatched reference. |
 | `--no-notify` | no terminal bell or desktop notification when a crawl longer than 10 seconds finishes or fails |
 
 ### `review`

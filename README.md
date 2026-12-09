@@ -162,7 +162,7 @@ You can run `citecrawl review` in another terminal at the same time. Your verdic
 It stops when: nothing is left to crawl or triage (**done**; whatever remains is pending or `unsure` papers waiting for you), the budget is reached, Semantic Scholar or the LLM returns an error it can't recover from, or you press Ctrl-C. A paper whose LLM response fails to parse twice is left for you.
 
 ### `export [-o FILE] [--status S ...]`
-Write papers as CSV. By default it exports seed and relevant papers to stdout. Repeat `--status` to include several statuses. Columns: id, title, authors, year, venue, citation_count, status, depth, doi, arxiv_id, url, abstract.
+Write papers as CSV. By default it exports seed and relevant papers to stdout. Repeat `--status` to include several statuses. Columns: id, title, authors, year, venue, citation_count, status, depth, doi, url. For other columns (abstract, arxiv_id, …), use `sql … --format csv` on `v_papers`.
 
 ### `sql QUERY | -f FILE [--format table|csv|json]`
 Run a read-only SQL query against the project. Writes are rejected. You can query the tables (`papers`, `edges`, `judgments`, `paper_state`, `settings`) or these views:

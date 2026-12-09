@@ -6,7 +6,7 @@ import io
 import sqlite3
 
 CSV_COLUMNS = ["id", "title", "authors", "year", "venue", "citation_count", "status", "depth",
-               "doi", "arxiv_id", "url", "abstract"]
+               "doi", "url"]
 
 
 def fetch(conn: sqlite3.Connection, statuses: tuple[str, ...]) -> list[sqlite3.Row]:

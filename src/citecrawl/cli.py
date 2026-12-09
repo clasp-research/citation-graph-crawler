@@ -185,9 +185,11 @@ def _print_status(conn, path: Path | None = None):
         "deferred": "cut by --max-citations (not queued)",
         "duplicate": "same DOI/arXiv id as a decided paper (hidden)",
     }
-    for s in db.STATUSES:
-        if c[s] or s in ("seed", "pending", "relevant", "irrelevant"):
-            t.add_row(s, str(c[s]), meaning[s])
+    shown = [s for s in db.STATUSES if c[s] or s in ("seed", "pending", "relevant", "irrelevant")]
+    for i, s in enumerate(shown):
+        t.add_row(s, str(c[s]), meaning[s], end_section=(i == len(shown) - 1))
+    t.add_row("to crawl", str(len(db.to_expand(conn))),
+              "seed/relevant papers whose refs & citations aren't fetched yet")
     console.print(t)
 
     last_crawl = conn.execute("SELECT MAX(expanded_at) t FROM paper_state").fetchone()["t"]
@@ -205,7 +207,7 @@ def _print_status(conn, path: Path | None = None):
     if c["pending"] or c["unsure"]:
         parts = [f"{c['pending']} pending"] if c["pending"] else []
         if c["unsure"]:
-            parts.append(f"{c['unsure']} the LLM was unsure about")
+            parts.append(f"{c['unsure']} {'papers ' if not parts else ''}the LLM was unsure about")
         steps.append(f"Review {' + '.join(parts)}: [b]citecrawl review[/b]")
     if unexpanded:
         steps.append(f"Fetch citations for {unexpanded} seed/relevant papers not yet expanded: "

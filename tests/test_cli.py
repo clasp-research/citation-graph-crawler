@@ -108,3 +108,8 @@ def test_relabel_by_id_prefix_and_review(tmp_path):
     # a later LLM verdict can't override the human 'review'
     db.judge(conn, pid, "irrelevant", judge_name="llm:x")
     assert db.get_state(conn, pid)["status"] == "unsure"
+def test_status_shows_papers_to_crawl(tmp_path):
+    path = _project(tmp_path)          # 'a' is relevant but not yet crawled
+    r = runner.invoke(app, ["status", "--db", path])
+    line = next(l for l in r.output.splitlines() if "to crawl" in l)
+    assert " 1 " in line

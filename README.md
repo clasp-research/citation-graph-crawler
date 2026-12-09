@@ -15,15 +15,13 @@ pipx install git+ssh://git@github.com/clasp-research/citation-graph-crawler.git
 # or: uv tool install git+ssh://git@github.com/clasp-research/citation-graph-crawler.git
 ```
 
-The repository is private, so this needs GitHub access to it over SSH. To get a specific version once releases are tagged, add `@<tag>` to the URL (e.g. `…/citation-graph-crawler.git@v0.2.0`).
-
 Updating and removing:
 ```sh
 pipx upgrade citecrawl        # or: uv tool upgrade citecrawl
 pipx uninstall citecrawl      # or: uv tool uninstall citecrawl
 ```
 
-Don't have pipx? `brew install pipx && pipx ensurepath` on macOS, or see the [pipx install guide](https://pipx.pypa.io/stable/installation/).
+Don't have pipx? See the [pipx install guide](https://pipx.pypa.io/stable/installation/).
 
 Each project is just its database file (`citecrawl.db`, or wherever `--db` / `CITECRAWL_DB` points), so upgrading `citecrawl` never touches your data. Older project databases are upgraded automatically the next time you open them.
 
